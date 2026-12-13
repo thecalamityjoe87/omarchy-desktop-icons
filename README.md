@@ -194,7 +194,7 @@ The desktop menu (right-click the desktop, or `Shift+Tab` while keyboard
 navigation is active) keeps to everyday actions:
 
 - **New Folder** and **Clean Up**
-- **Sort By**: Name, Type, or Size
+- **Sort By ›**: a submenu with Name, Type, Size and Reverse Order
 - **Change Background…**
 - **Desktop Settings…**: opens the settings dialog
 

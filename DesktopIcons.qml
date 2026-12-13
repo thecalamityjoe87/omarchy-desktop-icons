@@ -4,6 +4,7 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -77,139 +78,89 @@ Item {
   // Inline menu row components (declared before use).
   // --------------------------------------------------------------------------
 
-  component MenuSectionTitle: Text {
-    Layout.fillWidth: true
-    height: Math.max(Style.space(20), Style.font.caption + Style.spacing.xs)
-    verticalAlignment: Text.AlignVCenter
-    color: Commons.Color.menu.text
-    opacity: 0.6
-    font.family: Style.font.menuFamily
-    font.pixelSize: Style.font.caption
-    font.weight: Font.DemiBold
+  // The menu is drawn to Folio's measurements (FolioMenu, FolioMenuItem,
+  // MenuLine) so a right-click here and in Folio look the same: its fixed-
+  // width font at 13px scaled by the text size, 32px rows, 14px side padding,
+  // an accent-tinted highlight, a hairline border and a check for the current
+  // choice.
+  readonly property real fmScale: Style.fontScale
+  readonly property string fmFont: "monospace"
+  readonly property int fmText: Math.round(13 * root.fmScale)
+  readonly property int fmHint: Math.round(11 * root.fmScale)
+  readonly property color fmBackground: Commons.Color.background
+  readonly property color fmForeground: Commons.Color.foreground
+  readonly property color fmSecondary: Qt.tint(Commons.Color.background, Qt.alpha(Commons.Color.foreground, 0.68))
+  readonly property color fmBorder: Qt.alpha(Commons.Color.foreground, 0.16)
+  readonly property color fmLine: Qt.alpha(Commons.Color.foreground, 0.12)
+  readonly property color fmHighlight: Qt.alpha(Commons.Color.accent, 0.18)
+  readonly property real fmMenuRadius: Math.min(6, Style.cornerRadius)
+  readonly property real fmRowRadius: Math.min(4, Style.cornerRadius)
+  // Folio's highlighted label: the theme's bright_foreground.
+  property color fmBright: Commons.Color.foreground
+
+  FileView {
+    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/colors.toml"
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      var m = /^\s*bright_foreground\s*=\s*"(#[0-9a-fA-F]{6,8})"/m.exec(text())
+      root.fmBright = m ? m[1] : Commons.Color.foreground
+    }
   }
 
+  // Folio's line glyphs, drawn on its 24-unit grid with a 1.6px stroke.
+  component MenuGlyph: Shape {
+    id: glyph
+    property string name: "check"
+    property real size: 14
+    property color tint: root.fmForeground
+    readonly property real px: Math.round(glyph.size * root.fmScale)
+    readonly property real u: glyph.px / 24
+    implicitWidth: glyph.px
+    implicitHeight: glyph.px
+    preferredRendererType: Shape.CurveRenderer
+    ShapePath {
+      strokeColor: glyph.tint
+      strokeWidth: 1.6
+      fillColor: "transparent"
+      capStyle: ShapePath.SquareCap
+      joinStyle: ShapePath.MiterJoin
+      startX: (glyph.name === "check" ? 5 : 9) * glyph.u
+      startY: (glyph.name === "check" ? 12 : 6) * glyph.u
+      PathLine { x: (glyph.name === "check" ? 10 : 15) * glyph.u; y: (glyph.name === "check" ? 17 : 12) * glyph.u }
+      PathLine { x: (glyph.name === "check" ? 19 : 9) * glyph.u; y: (glyph.name === "check" ? 7 : 18) * glyph.u }
+    }
+  }
+
+  // MenuLine: a 1px rule with 4px above and below.
   component MenuSeparator: Item {
     Layout.fillWidth: true
-    height: 1
+    implicitHeight: 9
     Rectangle {
-      anchors.fill: parent
-      color: Commons.Color.menu.border
-      opacity: 0.4
-    }
-  }
-
-  component MenuToggleRow: MouseArea {
-    id: toggleRow
-    Layout.fillWidth: true
-    hoverEnabled: true
-    height: row.implicitHeight
-
-    property string label: ""
-    property bool checked: false
-    property bool keyed: false
-    readonly property bool menuFocusable: true
-
-    signal toggled()
-
-    Rectangle {
-      anchors.fill: parent
-      color: (toggleRow.containsMouse || toggleRow.keyed) ? Commons.Color.menu.selectedBackground : "transparent"
-      radius: Math.max(2, Style.cornerRadius / 2)
-    }
-
-    RowLayout {
-      id: row
-      anchors.left: parent.left
-      anchors.right: parent.right
+      x: 2
+      width: parent.width - 4
+      height: 1
       anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(6)
-      anchors.rightMargin: Style.space(6)
-      spacing: Style.space(4)
-
-      Text {
-        text: toggleRow.label
-        Layout.fillWidth: true
-        color: (toggleRow.containsMouse || toggleRow.keyed) ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-        font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.body
-        elide: Text.ElideRight
-      }
-
-      ToggleSwitch {
-        checked: toggleRow.checked
-        interactive: false
-        trackHeight: Math.round(Style.spacing.controlHeight * 0.55)
-      }
+      color: root.fmLine
     }
-
-    onClicked: toggled()
-
-    function invoke() { toggled() }
   }
 
-  component MenuRadioRow: MouseArea {
-    id: radioRow
-    Layout.fillWidth: true
-    hoverEnabled: true
-    height: row.implicitHeight
-
-    property bool selected: false
-    property string label: ""
-    property bool keyed: false
-    readonly property bool menuFocusable: true
-
-    signal chosen()
-
-    Rectangle {
-      anchors.fill: parent
-      color: (radioRow.containsMouse || radioRow.keyed) ? Commons.Color.menu.selectedBackground : "transparent"
-      radius: Math.max(2, Style.cornerRadius / 2)
-    }
-
-    RowLayout {
-      id: row
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(6)
-      anchors.rightMargin: Style.space(6)
-      spacing: Style.space(4)
-
-      Text {
-        text: radioRow.label
-        Layout.fillWidth: true
-        color: (radioRow.containsMouse || radioRow.keyed) ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-        font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.body
-        elide: Text.ElideRight
-      }
-
-      Rectangle {
-        width: Style.space(8)
-        height: Style.space(8)
-        radius: Style.space(4)
-        border.width: Math.max(1, Style.space(1))
-        border.color: radioRow.selected ? Commons.Color.accent : Commons.Color.menu.text
-        color: radioRow.selected ? Commons.Color.accent : "transparent"
-      }
-    }
-
-    onClicked: chosen()
-
-    function invoke() { chosen() }
-  }
-
+  // FolioMenuItem: a label, the keys that do the same on the right, an arrow
+  // for a submenu, or a check for the current choice.
   component MenuActionRow: MouseArea {
     id: actionRow
     Layout.fillWidth: true
     hoverEnabled: true
-    height: row.implicitHeight
+    implicitHeight: Math.max(32, Math.round(28 * root.fmScale), Math.ceil(label.implicitHeight) + 8)
+    implicitWidth: Math.max(220, label.implicitWidth + hint.implicitWidth + 40) + 28
 
     property string label: ""
     // The shortcut shown on the right, as Folio's menu shows them.
     property string keys: ""
     // Opens a submenu: an arrow on the right instead of a shortcut.
     property bool chevron: false
+    // The current choice: an accent check on the right.
+    property bool checked: false
     property bool rowEnabled: true
     property bool keyed: false
     // A destructive step about to happen: the label turns the theme's red.
@@ -222,37 +173,63 @@ Item {
     signal trigger()
 
     Rectangle {
-      anchors.fill: parent
-      color: actionRow.lit ? Commons.Color.menu.selectedBackground : "transparent"
-      radius: Math.max(2, Style.cornerRadius / 2)
+      x: 4
+      width: parent.width - 8
+      height: parent.height
+      radius: root.fmRowRadius
+      color: actionRow.lit ? root.fmHighlight : "transparent"
+    }
+
+    Text {
+      id: label
+      anchors.left: parent.left
+      anchors.right: hint.left
+      anchors.leftMargin: 14
+      anchors.rightMargin: 12
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: actionRow.label
+      elide: Text.ElideRight
+      color: actionRow.danger ? Commons.Color.urgent
+        : !actionRow.rowEnabled ? root.fmSecondary
+        : actionRow.lit ? root.fmBright : root.fmForeground
+      font.family: root.fmFont
+      font.pixelSize: root.fmText
     }
 
     Text {
       id: hint
       anchors.right: parent.right
-      anchors.rightMargin: Style.space(6)
+      anchors.rightMargin: 14
       anchors.verticalCenter: parent.verticalCenter
-      text: actionRow.chevron ? "\u203a" : actionRow.keys
-      color: actionRow.lit ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-      opacity: actionRow.chevron ? 0.8 : 0.55
-      font.family: Style.font.menuFamily
-      font.pixelSize: Style.font.body
+      visible: !actionRow.chevron && !actionRow.checked
+      width: visible ? implicitWidth : 0
+      textFormat: Text.PlainText
+      // "Ctrl+Shift+C" reads "Ctrl + Shift + C", as Folio writes keys.
+      text: actionRow.keys.replace(/(\S)\+(?=\S)/g, "$1 + ")
+      color: root.fmSecondary
+      font.family: root.fmFont
+      font.pixelSize: root.fmHint
     }
 
-    Text {
-      id: row
-      anchors.left: parent.left
-      anchors.right: hint.left
+    MenuGlyph {
+      anchors.right: parent.right
+      anchors.rightMargin: 14
       anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(6)
-      anchors.rightMargin: hint.text !== "" ? Style.space(12) : 0
-      text: actionRow.label
-      elide: Text.ElideRight
-      color: actionRow.danger ? Commons.Color.urgent
-        : (actionRow.lit ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
-      opacity: actionRow.rowEnabled ? 1 : 0.45
-      font.family: Style.font.menuFamily
-      font.pixelSize: Style.font.body
+      visible: actionRow.chevron
+      name: "forward"
+      size: 12
+      tint: actionRow.rowEnabled ? root.fmForeground : root.fmSecondary
+    }
+
+    MenuGlyph {
+      anchors.right: parent.right
+      anchors.rightMargin: 14
+      anchors.verticalCenter: parent.verticalCenter
+      visible: actionRow.checked && !actionRow.chevron
+      name: "check"
+      size: 14
+      tint: Commons.Color.accent
     }
 
     onClicked: function(mouse) {
@@ -265,6 +242,26 @@ Item {
       if (!actionRow.rowEnabled) return
       actionRow.shiftClick = false
       actionRow.trigger()
+    }
+  }
+
+  // FolioMenu's card: the theme's background, a hairline border, 4px above
+  // and below the rows, as wide as the widest row (at least 240).
+  component MenuCard: Rectangle {
+    default property alias rows: rowCol.data
+    property alias column: rowCol
+    color: root.fmBackground
+    border.width: 1
+    border.color: root.fmBorder
+    radius: root.fmMenuRadius
+    implicitWidth: Math.max(240, rowCol.implicitWidth)
+    implicitHeight: rowCol.implicitHeight + 8
+    ColumnLayout {
+      id: rowCol
+      x: 0
+      y: 4
+      width: parent.width
+      spacing: 0
     }
   }
 
@@ -1770,7 +1767,33 @@ Item {
     property var flyoutRow: null
     property int flyoutKb: -1
     readonly property var flyoutApps: ctxMenu.info && ctxMenu.info.apps ? ctxMenu.info.apps : []
+    // What the open submenu lists: Open With's apps, or Sort By's orders
+    // (Folio's sort menu: the orders, a line, then the one switch).
+    readonly property bool sortFlyout: ctxMenu.flyoutRow !== null && ctxMenu.flyoutRow === sortRow
+    readonly property var flyoutItems: {
+      if (ctxMenu.sortFlyout) {
+        var by = root.settings.sortBy
+        return [
+          { label: "Name", sort: "name", checked: by === "name" },
+          { label: "Type", sort: "type", checked: by === "type" },
+          { label: "Size", sort: "size", checked: by === "size" },
+          { label: "Reverse Order", sort: "reverse", checked: !!root.settings.sortDesc, lineBefore: true }
+        ]
+      }
+      return ctxMenu.flyoutApps.map(function(a) {
+        return { label: a.isDefault ? a.name + " (default)" : a.name, app: a }
+      })
+    }
 
+    function flyoutActivate(item) {
+      if (!item) return
+      if (item.app) { ctxMenu.openWith(item.app); return }
+      ctxMenu.run(function() {
+        root.cleanUp()
+        if (item.sort === "reverse") root.setSetting("sortDesc", !root.settings.sortDesc)
+        else root.setSetting("sortBy", item.sort)
+      })
+    }
 
     function run(fn) {
       ctxMenu.open = false
@@ -1827,13 +1850,13 @@ Item {
         }
         // The Open With submenu, while it has the keyboard.
         if (ctxMenu.flyoutRow && ctxMenu.flyoutKb >= 0) {
-          var n = ctxMenu.flyoutApps.length
+          var n = ctxMenu.flyoutItems.length
           if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
             ctxMenu.flyoutKb = (ctxMenu.flyoutKb + 1) % n
           } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Backtab) {
             ctxMenu.flyoutKb = (ctxMenu.flyoutKb - 1 + n) % n
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            ctxMenu.openWith(ctxMenu.flyoutApps[ctxMenu.flyoutKb])
+            ctxMenu.flyoutActivate(ctxMenu.flyoutItems[ctxMenu.flyoutKb])
           } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Escape) {
             ctxMenu.flyoutRow = null
             ctxMenu.flyoutKb = -1
@@ -1877,11 +1900,10 @@ Item {
       }
     }
 
-    // Open With's submenu: every app that says it opens this type, the
-    // default first.
+    // The submenu: Open With's apps (the default first), or Sort By.
     PopupWindow {
       id: withMenu
-      visible: ctxMenu.open && ctxMenu.flyoutRow !== null && ctxMenu.flyoutApps.length > 0
+      visible: ctxMenu.open && ctxMenu.flyoutRow !== null && ctxMenu.flyoutItems.length > 0
       color: "transparent"
       implicitWidth: withCard.implicitWidth
       implicitHeight: withCard.implicitHeight
@@ -1897,38 +1919,29 @@ Item {
           if (!r) return
           var rect = ctxMenu.contentItem.mapFromItem(r, 0, 0, r.width, r.height)
           withAnchor.rect.x = Math.round(rect.x)
-          withAnchor.rect.y = Math.round(rect.y) - menuCard.contentTopInset
-          withAnchor.rect.width = Math.round(rect.width) + menuCard.contentRightInset
+          // The submenu's first row lines up with the row that opened it.
+          withAnchor.rect.y = Math.round(rect.y) - 4
+          withAnchor.rect.width = Math.round(rect.width)
           withAnchor.rect.height = Math.round(rect.height)
         }
       }
 
-      BorderSurface {
+      MenuCard {
         id: withCard
-        color: Commons.Color.menu.background
-        borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(1)))
-        radius: Style.cornerRadius
-        padding: Style.spacing.xs
-        implicitWidth: Math.round(Style.space(220))
-        implicitHeight: withRows.implicitHeight + contentTopInset + contentBottomInset
 
-        ColumnLayout {
-          id: withRows
-          anchors.fill: parent
-          anchors.topMargin: withCard.contentTopInset
-          anchors.bottomMargin: withCard.contentBottomInset
-          anchors.leftMargin: withCard.contentLeftInset
-          anchors.rightMargin: withCard.contentRightInset
-          spacing: Math.max(1, Style.spacing.hairline)
-
-          Repeater {
-            model: ctxMenu.flyoutApps
-            delegate: MenuActionRow {
-              required property var modelData
-              required property int index
-              label: modelData.isDefault ? modelData.name + " (default)" : modelData.name
+        Repeater {
+          model: ctxMenu.flyoutItems
+          delegate: ColumnLayout {
+            required property var modelData
+            required property int index
+            Layout.fillWidth: true
+            spacing: 0
+            MenuSeparator { visible: !!modelData.lineBefore }
+            MenuActionRow {
+              label: modelData.label
+              checked: !!modelData.checked
               keyed: ctxMenu.flyoutKb === index
-              onTrigger: ctxMenu.openWith(modelData)
+              onTrigger: ctxMenu.flyoutActivate(modelData)
             }
           }
         }
@@ -1966,26 +1979,13 @@ Item {
       }
     }
 
-    BorderSurface {
+    MenuCard {
       id: menuCard
-      color: Commons.Color.menu.background
-      borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(1)))
-      radius: Style.cornerRadius
-      padding: Style.spacing.xs
-      implicitWidth: Math.round(Style.space(252))
-      implicitHeight: rowList.implicitHeight + contentTopInset + contentBottomInset
 
       ColumnLayout {
         id: rowList
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.topMargin: menuCard.contentTopInset
-        anchors.bottomMargin: menuCard.contentBottomInset
-        anchors.leftMargin: menuCard.contentLeftInset
-        anchors.rightMargin: menuCard.contentRightInset
-        spacing: Math.max(1, Style.spacing.hairline)
+        Layout.fillWidth: true
+        spacing: 0
 
         // The selected icon's menu: Folio's right-click menu, entry for
         // entry, apart from the Trash icon, which keeps its own.
@@ -1993,11 +1993,10 @@ Item {
           id: itemRows
           Layout.fillWidth: true
           visible: !!ctxMenu.target
-          spacing: Math.max(1, Style.spacing.hairline)
+          spacing: 0
           Component.onCompleted: ctxMenu.closeFlyoutOnEnter(itemRows)
 
           // Trash.
-          MenuSectionTitle { visible: ctxMenu.targetTrash; text: "Trash" }
           MenuActionRow {
             label: "Open"
             visible: ctxMenu.targetTrash
@@ -2142,17 +2141,19 @@ Item {
           id: settingsRows
           Layout.fillWidth: true
           visible: !ctxMenu.target
-          spacing: Math.max(1, Style.spacing.hairline)
+          spacing: 0
+          Component.onCompleted: ctxMenu.closeFlyoutOnEnter(settingsRows)
 
           MenuActionRow { label: "New Folder"; onTrigger: ctxMenu.run(function() { root.newFolder() }) }
           MenuActionRow { label: "Clean Up"; onTrigger: ctxMenu.run(function() { root.cleanUp() }) }
 
-          MenuSeparator {}
-
-          MenuSectionTitle { text: "Sort By" }
-          MenuRadioRow { label: "Name"; selected: root.settings.sortBy === "name"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "name") } }
-          MenuRadioRow { label: "Type"; selected: root.settings.sortBy === "type"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "type") } }
-          MenuRadioRow { label: "Size"; selected: root.settings.sortBy === "size"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "size") } }
+          MenuActionRow {
+            id: sortRow
+            label: "Sort By"
+            chevron: true
+            onEntered: ctxMenu.flyoutRow = sortRow
+            onTrigger: ctxMenu.flyoutRow = sortRow
+          }
 
           MenuSeparator {}
 
