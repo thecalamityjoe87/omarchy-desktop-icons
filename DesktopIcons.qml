@@ -451,6 +451,7 @@ Item {
   function trashPaths(paths) {
     if (!paths || paths.length === 0) return
     Util.execArgv(["bash", "-c", root.trashCmd, "desktop-icons"].concat(paths))
+    trashCheckSoon.restart()
   }
 
   function trashUrls(urls) {
@@ -473,6 +474,7 @@ Item {
 
   function emptyTrash() {
     Util.execArgv(["gio", "trash", "--empty"])
+    trashCheckSoon.restart()
   }
 
   function copyPath(row) {
@@ -787,7 +789,7 @@ Item {
     "folder", "user-home", "user-trash", "drive-harddisk", "folder-remote",
     "application-x-executable", "image-x-generic", "video-x-generic",
     "audio-x-generic", "application-pdf", "package-x-generic", "media-optical",
-    "text-x-generic", "application-x-generic", "user-trash-open"
+    "text-x-generic", "application-x-generic", "user-trash-open", "user-trash-full"
   ]
 
   // The Trash with its lid lifted, shown while something is held over it.
@@ -837,6 +839,41 @@ Item {
     root.rebuild()
   }
 
+  // Whether the Trash holds anything, for the full/empty icon, as the dock
+  // shows it. Polled: the folder may not exist until something is trashed,
+  // and a poll is one tiny `ls` every few seconds. Checked again right after
+  // trashing or emptying, so the icon follows at once.
+  property bool trashFull: false
+  readonly property string trashIconName: trashFull && iconFiles["user-trash-full"] ? "user-trash-full" : "user-trash"
+
+  onTrashIconNameChanged: {
+    for (var i = 0; i < itemModel.count; i++) {
+      if (itemModel.get(i).kind === "trash") itemModel.setProperty(i, "resolvedIcon", root.resolveIcon(root.trashIconName))
+    }
+  }
+
+  Process {
+    id: trashProc
+    command: ["bash", "-c",
+      'test -n "$(ls -A "${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files" 2>/dev/null)"']
+    onExited: function(code) { root.trashFull = code === 0 }
+  }
+
+  Timer {
+    id: trashCheck
+    running: !!root.settings && root.settings.showTrash !== false
+    interval: 3000
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: if (!trashProc.running) trashProc.running = true
+  }
+
+  Timer {
+    id: trashCheckSoon
+    interval: 400
+    onTriggered: if (!trashProc.running) trashProc.running = true
+  }
+
   function resolveIcon(name) {
     var rev = root.iconRevision ? "?rev=" + encodeURIComponent(root.iconRevision) : ""
     if (root.iconFiles[name]) return Util.fileUrl(root.iconFiles[name]) + rev
@@ -856,7 +893,7 @@ Item {
         kind: r.kind,
         label: r.label,
         path: r.path,
-        resolvedIcon: root.resolveIcon(r.iconName)
+        resolvedIcon: root.resolveIcon(r.kind === "trash" ? root.trashIconName : r.iconName)
       })
     }
     root.layoutRev++
