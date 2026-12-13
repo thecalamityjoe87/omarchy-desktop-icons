@@ -55,7 +55,8 @@ Drag icons to arrange them on a grid: they stay where you put them (saved in
 swaps the two, and new files fill the free cells. **Clean Up** in the desktop
 menu, or picking a sort order, lines them up again. Drop files or folders on
 the **Trash** icon to move them to the trash, from the desktop or dragged in
-from Files.
+from Files. Files and folders drag out as real file drags too: drop them in
+Files, a browser or a chat app, or on a dock's Trash.
 
 Right-clicking an icon opens the same menu Folio, Omarchy's file manager, shows
 for it, with each entry's shortcut on the right:

@@ -56,6 +56,10 @@ Item {
   property var dragPanel: null
   property var dragCell: null
   property bool dragOverTrash: false
+  // The icon being carried by a system drag (see the cell's body): its
+  // row, the panel it left, and the offset from the pointer to the icon's
+  // centre, so a drop back on the desktop places it as before.
+  property var sysDrag: null
 
   // Inline rename in progress.
   property string renamingKey: ""
@@ -1321,6 +1325,41 @@ Item {
           }
         }
 
+        // Icons are dragged as system drags (so they can be dropped on the
+        // dock's Trash, a file manager, a browser...), which means a drop
+        // back on the desktop arrives here rather than as a mouse release.
+        // Only our own icons are taken; anything else is refused.
+        DropArea {
+          anchors.fill: parent
+          enabled: panel.showDesktopIcons
+          function center(drag) {
+            return { x: drag.x + root.sysDrag.dx, y: drag.y + root.sysDrag.dy }
+          }
+          onEntered: function(drag) {
+            if (!root.sysDrag) { drag.accepted = false; return }
+            drag.accept(Qt.MoveAction)
+            var c = center(drag)
+            root.dragHover(panel, root.sysDrag.row, c.x, c.y)
+          }
+          onPositionChanged: function(drag) {
+            if (!root.sysDrag) return
+            var c = center(drag)
+            root.dragHover(panel, root.sysDrag.row, c.x, c.y)
+          }
+          onExited: {
+            if (root.dragPanel !== panel) return
+            root.dragPanel = null
+            root.dragCell = null
+            root.dragOverTrash = false
+          }
+          onDropped: function(drop) {
+            if (!root.sysDrag) { drop.accepted = false; return }
+            var c = center(drop)
+            root.dropItem(panel, root.sysDrag.row, c.x, c.y)
+            drop.accept(Qt.MoveAction)
+          }
+        }
+
         // Where an icon dragged on this panel would land.
         Rectangle {
           readonly property var spot: root.dragPanel === panel && !root.dragOverTrash ? root.dragCell : null
@@ -1367,12 +1406,51 @@ Item {
               return { key: cell.key, kind: cell.kind, label: cell.label, path: cell.path }
             }
 
+            // What the drag carries: always the icon's key, for the desktop
+            // itself; and for real files and folders their URL, so other
+            // apps and the dock can take them. Home, drives and the Trash
+            // carry no URL — dropping those anywhere else does nothing.
+            function dragMime() {
+              var m = { "application/x-omarchy-desktop-icon": cell.key }
+              if (root.canTrash(cell.row()) && cell.path) {
+                m["text/uri-list"] = Util.fileUrl(cell.path) + "\r\n"
+                m["text/plain"] = String(cell.path)
+              }
+              return m
+            }
+
+            readonly property bool carried: !!root.sysDrag && root.sysDrag.row.key === cell.key
+
             // Everything that moves with the pointer while dragging.
             Item {
               id: body
               width: cell.width
               height: cell.height
-              opacity: cellMouse.drag.active ? 0.8 : 1
+              // Left dimmed in place while a system drag carries its image.
+              opacity: cell.carried ? 0.4 : cellMouse.drag.active ? 0.8 : 1
+
+              // Moving past the drag threshold turns the press into a
+              // system drag of this icon; the image was grabbed on press.
+              Drag.dragType: Drag.Automatic
+              Drag.supportedActions: Qt.MoveAction | Qt.CopyAction
+              Drag.mimeData: cell.dragMime()
+              Drag.active: cellMouse.drag.active
+              Drag.onDragStarted: {
+                root.sysDrag = { row: cell.row(), panel: panel,
+                                 dx: body.width / 2 - body.Drag.hotSpot.x,
+                                 dy: body.height / 2 - body.Drag.hotSpot.y }
+                body.x = 0
+                body.y = 0
+              }
+              Drag.onDragFinished: function(action) {
+                body.x = 0
+                body.y = 0
+                cellMouse.dragged = false
+                root.sysDrag = null
+                root.dragPanel = null
+                root.dragCell = null
+                root.dragOverTrash = false
+              }
 
               Rectangle {
                 anchors.fill: parent
@@ -1525,8 +1603,14 @@ Item {
               onPressed: function(mouse) {
                 dragged = false
                 // Right-drags don't move icons.
-                if (mouse.button !== Qt.LeftButton) drag.target = null
-                else drag.target = body
+                if (mouse.button !== Qt.LeftButton) {
+                  drag.target = null
+                  return
+                }
+                drag.target = body
+                body.Drag.hotSpot.x = mouse.x
+                body.Drag.hotSpot.y = mouse.y
+                body.grabToImage(function(r) { body.Drag.imageSource = r.url })
               }
               onPositionChanged: {
                 if (!drag.active) return
