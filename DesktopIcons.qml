@@ -1410,6 +1410,18 @@ Item {
                 smooth: true
               }
 
+              // A soft rounded backing behind the label, sized to the text,
+              // so names stay readable on busy or light wallpapers.
+              Rectangle {
+                id: labelBacking
+                visible: labelText.visible && labelText.text !== ""
+                anchors.centerIn: labelText
+                width: Math.min(cell.width - Math.max(2, Style.space(2)), labelText.paintedWidth + Style.space(10))
+                height: labelText.contentHeight + Style.space(2)
+                radius: Math.max(3, Style.space(5))
+                color: Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.55)
+              }
+
               Text {
                 id: labelText
                 anchors.top: iconImg.bottom
