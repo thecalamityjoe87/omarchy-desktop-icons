@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""File actions behind the desktop icons' right-click menu.
+
+The menu mirrors Folio's (Omarchy's file manager), so these do what Folio's
+entries do, the same way where it can be seen from outside: duplicates are
+named "name (copy).ext", then "name (copy 2).ext"; compressing and extracting
+use bsdtar; pins are Folio's own sidebar pins in ~/.config/folio/bookmarks.json,
+mirrored in ~/.config/gtk-3.0/bookmarks; nothing is ever overwritten.
+
+Usage:
+  desktop-icons-files info PATH               JSON: type, apps, archive, ...
+  desktop-icons-files open-with DESKTOP_ID PATH
+  desktop-icons-files preview PATH
+  desktop-icons-files copy PATH...             file URIs on the clipboard
+  desktop-icons-files cut PATH...              the same, remembered as a cut
+  desktop-icons-files paste DIR                copy (or move, after a cut) here
+  desktop-icons-files duplicate PATH
+  desktop-icons-files compress PATH...
+  desktop-icons-files extract PATH...
+  desktop-icons-files executable on|off PATH...
+  desktop-icons-files pin|unpin|toggle-pin PATH
+  desktop-icons-files terminal DIR
+"""
+
+import configparser
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+HOME = Path.home()
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "omarchy" / "desktop-icons"
+CUT_FILE = STATE / "cut"
+FOLIO_PINS = CONFIG / "folio" / "bookmarks.json"
+GTK_PINS = CONFIG / "gtk-3.0" / "bookmarks"
+
+ARCHIVE_SUFFIXES = (
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tar.lzma", ".tgz", ".tbz",
+    ".tbz2", ".txz", ".tzst", ".tar", ".zip", ".7z", ".rar", ".cpio", ".iso", ".xar",
+    ".cab", ".lha", ".lzh", ".ar", ".deb", ".jar",
+)
+
+
+def notify(title, body=""):
+    subprocess.run(["notify-send", "-a", "Desktop", title, body],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run(args, **kw):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
+
+
+# --------------------------------------------------------------------------
+# Names: never overwrite.
+# --------------------------------------------------------------------------
+
+def split_ext(name, is_dir):
+    if is_dir or name.startswith(".") or "." not in name:
+        return name, ""
+    lower = name.lower()
+    for suffix in ARCHIVE_SUFFIXES:
+        if lower.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)], name[-len(suffix):]
+    stem, _, ext = name.rpartition(".")
+    return stem, "." + ext
+
+
+def free_name(directory, stem, ext, first, nth):
+    """first(stem, ext) if it's free, else nth(stem, n, ext) for n = 2, 3..."""
+    candidate = first(stem, ext)
+    n = 2
+    while (directory / candidate).exists() or (directory / candidate).is_symlink():
+        candidate = nth(stem, n, ext)
+        n += 1
+    return directory / candidate
+
+
+def plain_free(directory, name, is_dir=False):
+    stem, ext = split_ext(name, is_dir)
+    return free_name(directory, stem, ext, lambda s, e: f"{s}{e}", lambda s, n, e: f"{s} ({n}){e}")
+
+
+# --------------------------------------------------------------------------
+# Apps and types.
+# --------------------------------------------------------------------------
+
+def app_dirs():
+    dirs = [Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "applications"]
+    for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+        if d:
+            dirs.append(Path(d) / "applications")
+    return dirs
+
+
+def find_desktop_file(desktop_id):
+    for base in app_dirs():
+        path = base / desktop_id
+        if path.is_file():
+            return path
+        # Desktop IDs turn subdirectories into dashes: kde-foo.desktop is kde/foo.desktop.
+        parts = desktop_id.split("-")
+        for i in range(1, len(parts)):
+            nested = base.joinpath(*parts[:i], "-".join(parts[i:]))
+            if nested.is_file():
+                return nested
+    return None
+
+
+def app_name(desktop_id):
+    path = find_desktop_file(desktop_id)
+    if not path:
+        return None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(path, encoding="utf-8")
+        entry = parser["Desktop Entry"]
+    except (configparser.Error, KeyError, OSError, UnicodeDecodeError):
+        return None
+    if entry.get("Hidden", "false").lower() == "true":
+        return None
+    return entry.get("Name") or desktop_id
+
+
+def content_type(path):
+    out = run(["gio", "info", "-a", "standard::content-type", "--", str(path)]).stdout
+    m = re.search(r"standard::content-type:\s*(\S+)", out)
+    return m.group(1) if m else ("inode/directory" if Path(path).is_dir() else "application/octet-stream")
+
+
+def apps_for(mime):
+    """Apps that say they open this type (gio follows parent types), the
+    default first, as Folio's Open With lists them."""
+    out = run(["gio", "mime", mime]).stdout
+    default = None
+    m = re.search(r"^Default application for .*?:\s*(\S+\.desktop)\s*$", out, re.M)
+    if m:
+        default = m.group(1)
+    ids = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.endswith(".desktop") and line not in ids and not line.startswith("Default"):
+            ids.append(line)
+    if default and default not in ids:
+        ids.insert(0, default)
+    apps = []
+    for desktop_id in ids:
+        name = app_name(desktop_id)
+        if name:
+            apps.append({"id": desktop_id, "name": name, "isDefault": desktop_id == default})
+    apps.sort(key=lambda a: (not a["isDefault"], a["name"].lower()))
+    return apps
+
+
+def is_archive(path, mime):
+    if Path(path).is_dir():
+        return False
+    if any(str(path).lower().endswith(s) for s in ARCHIVE_SUFFIXES):
+        return mime not in ("application/vnd.debian.binary-package",)
+    return mime in ("application/zip", "application/x-tar", "application/x-7z-compressed",
+                    "application/vnd.rar", "application/x-rar", "application/gzip",
+                    "application/x-compressed-tar", "application/x-xz-compressed-tar",
+                    "application/x-bzip-compressed-tar", "application/x-zstd-compressed-tar")
+
+
+def can_set_executable(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+
+
+def pinned_uris():
+    try:
+        data = json.loads(FOLIO_PINS.read_text(encoding="utf-8"))
+        return [p.get("uri") for p in data if isinstance(p, dict)]
+    except (OSError, json.JSONDecodeError):
+        pass
+    try:
+        return [line.split(" ", 1)[0] for line in GTK_PINS.read_text(encoding="utf-8").splitlines() if line]
+    except OSError:
+        return []
+
+
+def uri(path):
+    return "file://" + quote(str(Path(path).absolute()))
+
+
+def info(path):
+    p = Path(path)
+    mime = content_type(p)
+    apps = apps_for(mime) if mime != "inode/symlink" else []
+    default = next((a["name"] for a in apps if a["isDefault"]), "")
+    return {
+        "mime": mime,
+        "isDir": p.is_dir(),
+        "apps": apps,
+        "defaultApp": default,
+        "archive": is_archive(p, mime),
+        "canRun": can_set_executable(p),
+        "runs": can_set_executable(p) and os.access(p, os.X_OK),
+        "pinned": p.is_dir() and uri(p) in pinned_uris(),
+        "canPaste": "text/uri-list" in run(["wl-paste", "--list-types"]).stdout.split(),
+    }
+
+
+# --------------------------------------------------------------------------
+# Clipboard.
+# --------------------------------------------------------------------------
+
+def set_clipboard(paths, cut):
+    uris = "\r\n".join(uri(p) for p in paths) + "\r\n"
+    subprocess.run(["wl-copy", "--type", "text/uri-list"], input=uris, text=True)
+    STATE.mkdir(parents=True, exist_ok=True)
+    if cut:
+        CUT_FILE.write_text(uris, encoding="utf-8")
+    else:
+        CUT_FILE.unlink(missing_ok=True)
+
+
+def paste(dest):
+    dest = Path(dest)
+    data = run(["wl-paste", "--no-newline", "--type", "text/uri-list"]).stdout
+    if not data.strip():
+        notify("Nothing to paste", "Copy files first.")
+        return
+    try:
+        cut = CUT_FILE.read_text(encoding="utf-8").strip() == data.strip()
+    except OSError:
+        cut = False
+    failed = []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line.startswith("file://"):
+            continue
+        src = Path(unquote(line[7:]).removeprefix("localhost"))
+        if not src.exists() and not src.is_symlink():
+            continue
+        if cut and src.parent.resolve() == dest.resolve():
+            continue
+        if src.is_dir() and (dest.resolve() == src.resolve() or src.resolve() in dest.resolve().parents):
+            failed.append(src.name)
+            continue
+        target = plain_free(dest, src.name, src.is_dir())
+        try:
+            if cut:
+                shutil.move(str(src), str(target))
+            elif src.is_dir() and not src.is_symlink():
+                shutil.copytree(src, target, symlinks=True)
+            else:
+                shutil.copy2(src, target, follow_symlinks=False)
+        except OSError:
+            failed.append(src.name)
+    if cut:
+        CUT_FILE.unlink(missing_ok=True)
+        subprocess.run(["wl-copy", "--clear"])
+    if failed:
+        notify("Couldn't paste", ", ".join(failed))
+
+
+# --------------------------------------------------------------------------
+# File actions.
+# --------------------------------------------------------------------------
+
+def duplicate(path):
+    src = Path(path)
+    stem, ext = split_ext(src.name, src.is_dir())
+    target = free_name(src.parent, stem, ext,
+                       lambda s, e: f"{s} (copy){e}", lambda s, n, e: f"{s} (copy {n}){e}")
+    try:
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, target, symlinks=True)
+        else:
+            shutil.copy2(src, target, follow_symlinks=False)
+    except OSError:
+        notify("Couldn't duplicate", src.name)
+
+
+def need_bsdtar(verb):
+    if shutil.which("bsdtar"):
+        return True
+    notify(f"Couldn't {verb.lower()}", f"{verb}ing needs bsdtar, from the libarchive package.")
+    return False
+
+
+def compress(paths):
+    if not paths or not need_bsdtar("Compress"):
+        return
+    srcs = [Path(p) for p in paths]
+    parent = srcs[0].parent
+    name = srcs[0].name if len(srcs) == 1 else "Archive"
+    stem, _ = split_ext(name, srcs[0].is_dir()) if len(srcs) == 1 else (name, "")
+    target = free_name(parent, stem, ".zip", lambda s, e: f"{s}{e}", lambda s, n, e: f"{s} ({n}){e}")
+    # Written beside the target and renamed into place, so a failure leaves nothing.
+    fd, tmp = tempfile.mkstemp(prefix=".compress-", suffix=".zip", dir=parent)
+    os.close(fd)
+    result = run(["bsdtar", "--format", "zip", "-cf", tmp, "-C", str(parent), "--"] + [s.name for s in srcs])
+    if result.returncode != 0:
+        os.unlink(tmp)
+        notify("Couldn't compress", name)
+        return
+    os.replace(tmp, target) if not target.exists() else os.unlink(tmp)
+
+
+def extract(paths):
+    if not paths or not need_bsdtar("Extract"):
+        return
+    for p in paths:
+        src = Path(p)
+        stem, _ = split_ext(src.name, False)
+        target = plain_free(src.parent, stem, is_dir=True)
+        tmp = Path(tempfile.mkdtemp(prefix=".extract-", dir=src.parent))
+        result = run(["bsdtar", "-xf", str(src), "-C", str(tmp)])
+        if result.returncode != 0:
+            shutil.rmtree(tmp, ignore_errors=True)
+            notify("Couldn't extract", src.name)
+            continue
+        entries = list(tmp.iterdir())
+        # An archive holding one folder of the same name doesn't get wrapped twice.
+        if len(entries) == 1 and entries[0].is_dir() and entries[0].name == stem:
+            entries[0].rename(target)
+            tmp.rmdir()
+        else:
+            tmp.rename(target)
+
+
+def set_executable(on, paths):
+    failed = []
+    for p in paths:
+        if not can_set_executable(p):
+            continue
+        mode = stat.S_IMODE(os.stat(p).st_mode)
+        # Execute bits follow the read bits (rw-r--r-- becomes rwxr-xr-x).
+        new = (mode | ((mode & 0o444) >> 2) | stat.S_IXUSR) if on else (mode & ~0o111)
+        try:
+            os.chmod(p, new)
+        except OSError:
+            failed.append(Path(p).name)
+    if failed:
+        notify("Couldn't make %s %s" % (", ".join(failed), "executable" if on else "not executable"))
+
+
+def set_pinned(path, pin):
+    """Pins are Folio's sidebar pins; GTK's bookmarks file holds the same list."""
+    target = uri(path)
+    label = Path(path).name
+    try:
+        pins = json.loads(FOLIO_PINS.read_text(encoding="utf-8"))
+        if not isinstance(pins, list):
+            pins = []
+    except (OSError, json.JSONDecodeError):
+        pins = [{"uri": line.split(" ", 1)[0], "label": (line.split(" ", 1) + [""])[1] or unquote(line.split("/")[-1])}
+                for line in (GTK_PINS.read_text(encoding="utf-8").splitlines() if GTK_PINS.exists() else []) if line]
+    pins = [p for p in pins if isinstance(p, dict) and p.get("uri") != target]
+    if pin:
+        pins.append({"label": label, "uri": target})
+    FOLIO_PINS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FOLIO_PINS.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(pins, indent=4) + "\n", encoding="utf-8")
+    os.replace(tmp, FOLIO_PINS)
+    GTK_PINS.parent.mkdir(parents=True, exist_ok=True)
+    gtk = "".join(f"{p['uri']} {p.get('label') or ''}".rstrip() + "\n" for p in pins)
+    tmp = GTK_PINS.with_name("bookmarks.tmp")
+    tmp.write_text(gtk, encoding="utf-8")
+    os.replace(tmp, GTK_PINS)
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__.strip())
+        return 1
+    cmd, args = argv[1], argv[2:]
+    if cmd == "info" and args:
+        print(json.dumps(info(args[0])))
+    elif cmd == "open-with" and len(args) == 2:
+        app = find_desktop_file(args[0])
+        if app:
+            subprocess.Popen(["gio", "launch", str(app), args[1]], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif cmd == "preview" and args:
+        subprocess.Popen(["folio", "preview", args[0]], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif cmd in ("copy", "cut") and args:
+        set_clipboard(args, cmd == "cut")
+    elif cmd == "paste" and args:
+        paste(args[0])
+    elif cmd == "duplicate" and args:
+        duplicate(args[0])
+    elif cmd == "compress" and args:
+        compress(args)
+    elif cmd == "extract" and args:
+        extract(args)
+    elif cmd == "executable" and len(args) >= 2 and args[0] in ("on", "off"):
+        set_executable(args[0] == "on", args[1:])
+    elif cmd in ("pin", "unpin") and args:
+        set_pinned(args[0], cmd == "pin")
+    elif cmd == "toggle-pin" and args:
+        if Path(args[0]).is_dir():
+            set_pinned(args[0], uri(args[0]) not in pinned_uris())
+    elif cmd == "terminal" and args:
+        subprocess.Popen(["xdg-terminal-exec", f"--dir={args[0]}"], cwd=args[0], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        print(__doc__.strip())
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

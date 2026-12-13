@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "DesktopIconsModel.js" as DIM
 
@@ -38,6 +39,28 @@ Item {
 
   property var hiddenWindows: []
   property bool hiddenChecked: false
+
+  // Keyboard mode entered by clicking the desktop, not by the keybinding: it
+  // hides no windows, and ends as soon as a window or workspace takes focus.
+  property bool keysFromMouse: false
+
+  // Icon arrangement: item key -> { c, r }, a grid cell counted from the
+  // aligned edge (from the right when aligned right). Items without one fill
+  // the free cells in sort order. Bumped by rebuild() so placements refresh.
+  property var positions: ({})
+  property int layoutRev: 0
+  readonly property string positionsPath: stateDir + "/positions.json"
+
+  // An icon being dragged: the panel it is over, the cell it would land in,
+  // and whether it is over the Trash icon.
+  property var dragPanel: null
+  property var dragCell: null
+  property bool dragOverTrash: false
+
+  // Inline rename in progress.
+  property string renamingKey: ""
+  property var renamePanel: null
+  property var renameRow: null
   readonly property string hideWorkspace: "special:desktop-icons"
 
   readonly property int baseIconPx: DIM.iconSizePx(settings.iconSize)
@@ -54,7 +77,7 @@ Item {
     Layout.fillWidth: true
     height: Math.max(Style.space(20), Style.font.caption + Style.spacing.xs)
     verticalAlignment: Text.AlignVCenter
-    color: Color.menu.text
+    color: Commons.Color.menu.text
     opacity: 0.6
     font.family: Style.font.menuFamily
     font.pixelSize: Style.font.caption
@@ -66,7 +89,7 @@ Item {
     height: 1
     Rectangle {
       anchors.fill: parent
-      color: Color.menu.border
+      color: Commons.Color.menu.border
       opacity: 0.4
     }
   }
@@ -86,7 +109,7 @@ Item {
 
     Rectangle {
       anchors.fill: parent
-      color: (toggleRow.containsMouse || toggleRow.keyed) ? Color.menu.selectedBackground : "transparent"
+      color: (toggleRow.containsMouse || toggleRow.keyed) ? Commons.Color.menu.selectedBackground : "transparent"
       radius: Math.max(2, Style.cornerRadius / 2)
     }
 
@@ -102,7 +125,7 @@ Item {
       Text {
         text: toggleRow.label
         Layout.fillWidth: true
-        color: (toggleRow.containsMouse || toggleRow.keyed) ? Color.menu.selectedText : Color.menu.text
+        color: (toggleRow.containsMouse || toggleRow.keyed) ? Commons.Color.menu.selectedText : Commons.Color.menu.text
         font.family: Style.font.menuFamily
         font.pixelSize: Style.font.body
         elide: Text.ElideRight
@@ -135,7 +158,7 @@ Item {
 
     Rectangle {
       anchors.fill: parent
-      color: (radioRow.containsMouse || radioRow.keyed) ? Color.menu.selectedBackground : "transparent"
+      color: (radioRow.containsMouse || radioRow.keyed) ? Commons.Color.menu.selectedBackground : "transparent"
       radius: Math.max(2, Style.cornerRadius / 2)
     }
 
@@ -151,7 +174,7 @@ Item {
       Text {
         text: radioRow.label
         Layout.fillWidth: true
-        color: (radioRow.containsMouse || radioRow.keyed) ? Color.menu.selectedText : Color.menu.text
+        color: (radioRow.containsMouse || radioRow.keyed) ? Commons.Color.menu.selectedText : Commons.Color.menu.text
         font.family: Style.font.menuFamily
         font.pixelSize: Style.font.body
         elide: Text.ElideRight
@@ -162,8 +185,8 @@ Item {
         height: Style.space(8)
         radius: Style.space(4)
         border.width: Math.max(1, Style.space(1))
-        border.color: radioRow.selected ? Color.accent : Color.menu.text
-        color: radioRow.selected ? Color.accent : "transparent"
+        border.color: radioRow.selected ? Commons.Color.accent : Commons.Color.menu.text
+        color: radioRow.selected ? Commons.Color.accent : "transparent"
       }
     }
 
@@ -179,33 +202,66 @@ Item {
     height: row.implicitHeight
 
     property string label: ""
+    // The shortcut shown on the right, as Folio's menu shows them.
+    property string keys: ""
+    // Opens a submenu: an arrow on the right instead of a shortcut.
+    property bool chevron: false
+    property bool rowEnabled: true
     property bool keyed: false
-    readonly property bool menuFocusable: true
+    // A destructive step about to happen: the label turns the theme's red.
+    property bool danger: false
+    // Whether Shift was held for the click that ran this row.
+    property bool shiftClick: false
+    readonly property bool menuFocusable: actionRow.rowEnabled
+    readonly property bool lit: actionRow.rowEnabled && (actionRow.containsMouse || actionRow.keyed)
 
     signal trigger()
 
     Rectangle {
       anchors.fill: parent
-      color: (actionRow.containsMouse || actionRow.keyed) ? Color.menu.selectedBackground : "transparent"
+      color: actionRow.lit ? Commons.Color.menu.selectedBackground : "transparent"
       radius: Math.max(2, Style.cornerRadius / 2)
+    }
+
+    Text {
+      id: hint
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(6)
+      anchors.verticalCenter: parent.verticalCenter
+      text: actionRow.chevron ? "\u203a" : actionRow.keys
+      color: actionRow.lit ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+      opacity: actionRow.chevron ? 0.8 : 0.55
+      font.family: Style.font.menuFamily
+      font.pixelSize: Style.font.body
     }
 
     Text {
       id: row
       anchors.left: parent.left
-      anchors.right: parent.right
+      anchors.right: hint.left
       anchors.verticalCenter: parent.verticalCenter
       anchors.leftMargin: Style.space(6)
-      anchors.rightMargin: Style.space(6)
+      anchors.rightMargin: hint.text !== "" ? Style.space(12) : 0
       text: actionRow.label
-      color: (actionRow.containsMouse || actionRow.keyed) ? Color.menu.selectedText : Color.menu.text
+      elide: Text.ElideRight
+      color: actionRow.danger ? Commons.Color.urgent
+        : (actionRow.lit ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
+      opacity: actionRow.rowEnabled ? 1 : 0.45
       font.family: Style.font.menuFamily
       font.pixelSize: Style.font.body
     }
 
-    onClicked: trigger()
+    onClicked: function(mouse) {
+      if (!actionRow.rowEnabled) return
+      actionRow.shiftClick = (mouse.modifiers & Qt.ShiftModifier) !== 0
+      actionRow.trigger()
+    }
 
-    function invoke() { trigger() }
+    function invoke() {
+      if (!actionRow.rowEnabled) return
+      actionRow.shiftClick = false
+      actionRow.trigger()
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -270,6 +326,205 @@ Item {
         root.pendingConfigText = ""
       }
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Arrangement, drag and drop, and file actions.
+  // --------------------------------------------------------------------------
+
+  FileView {
+    id: positionsFile
+    path: root.positionsPath
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      var parsed = ({})
+      try { parsed = JSON.parse(positionsFile.text() || "{}") } catch (e) { parsed = ({}) }
+      root.positions = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : ({})
+    }
+  }
+
+  function setPositions(next) {
+    root.positions = next
+    positionsFile.setText(JSON.stringify(next, null, 2) + "\n")
+  }
+
+  // Forget the arrangement: icons flow in sort order again.
+  function cleanUp() {
+    root.setPositions(({}))
+  }
+
+  function anchoredCol(col, cols) {
+    return root.settings.align === "right" ? cols - 1 - col : col
+  }
+
+  // Cells for every item that fits on a cols x rows grid: { map: key ->
+  // { col, row }, at: "col,row" -> key }. rev only makes bindings re-run.
+  function placeItems(cols, rows, rev) {
+    var keys = []
+    for (var i = 0; i < root.itemModel.count; i++) keys.push(root.itemModel.get(i).key)
+    var pos = root.positions || {}
+    var map = {}
+    var at = {}
+    var pending = []
+    for (var k = 0; k < keys.length; k++) {
+      var key = keys[k]
+      var p = pos[key]
+      if (p && p.c >= 0 && p.c < cols && p.r >= 0 && p.r < rows) {
+        var col = root.anchoredCol(p.c, cols)
+        var id = col + "," + p.r
+        if (!at[id]) {
+          at[id] = key
+          map[key] = { col: col, row: p.r }
+          continue
+        }
+      }
+      pending.push(key)
+    }
+    // Free cells, column by column from the aligned edge.
+    var order = []
+    if (root.settings.align === "center") {
+      var used = Math.min(cols, Math.ceil(keys.length / rows))
+      var start = Math.floor((cols - used) / 2)
+      for (var a = start; a < cols; a++) order.push(a)
+      for (var b = 0; b < start; b++) order.push(b)
+    } else {
+      for (var c = 0; c < cols; c++) order.push(root.anchoredCol(c, cols))
+    }
+    var next = 0
+    for (var o = 0; o < order.length && next < pending.length; o++) {
+      for (var r = 0; r < rows && next < pending.length; r++) {
+        var cid = order[o] + "," + r
+        if (at[cid]) continue
+        at[cid] = pending[next]
+        map[pending[next]] = { col: order[o], row: r }
+        next++
+      }
+    }
+    return { map: map, at: at }
+  }
+
+  function canTrash(row) {
+    return !!row && (row.kind === "file" || row.kind === "folder")
+  }
+
+  function overTrash(panel, x, y) {
+    var t = panel.placement.map["trash"]
+    if (!t) return false
+    var left = panel.gridX + t.col * panel.slotW
+    var top = panel.gridY + t.row * panel.panelCellH
+    return x >= left && x < left + panel.slotW && y >= top && y < top + panel.panelCellH
+  }
+
+  function dragHover(panel, row, x, y) {
+    root.dragPanel = panel
+    root.dragOverTrash = root.canTrash(row) && root.overTrash(panel, x, y)
+    root.dragCell = panel.cellAt(x, y)
+  }
+
+  function dropItem(panel, row, x, y) {
+    root.dragPanel = null
+    root.dragCell = null
+    root.dragOverTrash = false
+    if (root.canTrash(row) && root.overTrash(panel, x, y)) {
+      root.trashPaths([row.path])
+      return
+    }
+    var target = panel.cellAt(x, y)
+    var from = panel.placement.map[row.key]
+    if (!target || !from || (target.col === from.col && target.row === from.row)) return
+    // The first move pins every icon where it is now, so moving one never
+    // shuffles the rest. An icon already in the target cell swaps places.
+    var cols = panel.gridCols
+    var next = {}
+    for (var k in root.positions) next[k] = root.positions[k]
+    var map = panel.placement.map
+    for (var key in map) next[key] = { c: root.anchoredCol(map[key].col, cols), r: map[key].row }
+    var occupant = panel.placement.at[target.col + "," + target.row]
+    next[row.key] = { c: root.anchoredCol(target.col, cols), r: target.row }
+    if (occupant && occupant !== row.key) next[occupant] = { c: root.anchoredCol(from.col, cols), r: from.row }
+    root.setPositions(next)
+  }
+
+  readonly property string trashCmd: 'gio trash -- "$@" || notify-send -a Desktop "Couldn\'t move to Trash" "$*"'
+
+  function trashPaths(paths) {
+    if (!paths || paths.length === 0) return
+    Util.execArgv(["bash", "-c", root.trashCmd, "desktop-icons"].concat(paths))
+  }
+
+  function trashUrls(urls) {
+    var paths = []
+    for (var i = 0; i < urls.length; i++) {
+      var u = String(urls[i])
+      if (u.indexOf("file://") !== 0) continue
+      var path = decodeURIComponent(u.slice(7).replace(/^localhost/, ""))
+      if (path.length > 1) paths.push(path)
+    }
+    root.trashPaths(paths)
+  }
+
+  readonly property string deleteCmd: 'rm -rf -- "$1" || notify-send -a Desktop "Couldn\'t delete" "$1"'
+
+  function deletePermanently(row) {
+    if (!root.canTrash(row)) return
+    Util.execArgv(["bash", "-c", root.deleteCmd, "desktop-icons", row.path])
+  }
+
+  function emptyTrash() {
+    Util.execArgv(["gio", "trash", "--empty"])
+  }
+
+  function copyPath(row) {
+    if (row && row.path && row.kind !== "trash") Util.execArgv(["wl-copy", "--", row.path])
+  }
+
+  readonly property string newFolderCmd: [
+    'name="New Folder"; n=2',
+    'while [[ -e "$1/$name" ]]; do name="New Folder $n"; n=$((n + 1)); done',
+    'mkdir -p -- "$1/$name"'
+  ].join("\n")
+
+  function newFolder() {
+    Util.execArgv(["bash", "-c", root.newFolderCmd, "desktop-icons", root.desktopDir])
+  }
+
+  function startRename(panel, row) {
+    if (!root.canTrash(row) || !panel) return
+    root.renameRow = row
+    root.renamePanel = panel
+    root.renamingKey = row.key
+  }
+
+  readonly property string renameCmd: [
+    'if [[ -e $2 || -L $2 ]]; then',
+    '  notify-send -a Desktop "Couldn\'t rename" "There is already an item named \"${2##*/}\"."',
+    '  exit 1',
+    'fi',
+    'mv -n -- "$1" "$2" || notify-send -a Desktop "Couldn\'t rename" "${1##*/}"'
+  ].join("\n")
+
+  function finishRename(text, commit) {
+    var row = root.renameRow
+    root.renamingKey = ""
+    root.renamePanel = null
+    root.renameRow = null
+    if (!commit || !row) return
+    var name = String(text || "").trim()
+    if (name.length === 0 || name === row.label) return
+    if (name.indexOf("/") >= 0 || name === "." || name === "..") {
+      Util.execArgv(["notify-send", "-a", "Desktop", "Couldn't rename", "A name can't contain \"/\"."])
+      return
+    }
+    var dest = row.path.slice(0, row.path.lastIndexOf("/") + 1) + name
+    // The icon keeps its place under its new name.
+    if (root.positions[row.key]) {
+      var next = {}
+      for (var k in root.positions) next[k] = root.positions[k]
+      next["file-" + dest] = root.positions[row.key]
+      root.setPositions(next)
+    }
+    Util.execArgv(["bash", "-c", root.renameCmd, "desktop-icons", row.path, dest])
   }
 
   // --------------------------------------------------------------------------
@@ -524,10 +779,71 @@ Item {
   // Model.
   // --------------------------------------------------------------------------
 
+  // Theme icon name -> file path, from icon-index.sh. Qt's own theme lookup
+  // picks small fixed-size PNGs over scalable SVGs, which blur when drawn at
+  // desktop-icon size; the index prefers the SVG of the same theme.
+  property var iconFiles: ({})
+  readonly property var iconNames: [
+    "folder", "user-home", "user-trash", "drive-harddisk", "folder-remote",
+    "application-x-executable", "image-x-generic", "video-x-generic",
+    "audio-x-generic", "application-pdf", "package-x-generic", "media-optical",
+    "text-x-generic", "application-x-generic", "user-trash-open"
+  ]
+
+  // The Trash with its lid lifted, shown while something is held over it.
+  // Papercraft has no such icon of its own; without one the closed Trash
+  // tips and grows instead.
+  readonly property string trashOpenIcon: root.iconFiles["user-trash-open"]
+    ? Util.fileUrl(root.iconFiles["user-trash-open"]) + (root.iconRevision ? "?rev=" + encodeURIComponent(root.iconRevision) : "")
+    : ""
+
+  Process {
+    id: iconIndexProc
+    command: ["bash", String(Qt.resolvedUrl("icon-index.sh")).replace(/^file:\/\//, ""), ""].concat(root.iconNames)
+    stdout: StdioCollector {
+      onStreamFinished: root.parseIconIndex(String(text || ""))
+    }
+  }
+
+  // omarchy-theme-set-icons bumps icons.revision after it redraws the icon
+  // set (Papercraft by default) in a new theme's colors. The index is then
+  // rebuilt, and the revision rides on each icon's URL so Qt doesn't serve
+  // the old colors from its image cache.
+  property string iconRevision: ""
+  FileView {
+    id: iconRevisionFile
+    path: root.home + "/.local/state/omarchy/current/icons.revision"
+    watchChanges: true
+    onFileChanged: reload()
+    onTextChanged: {
+      var rev = String(iconRevisionFile.text() || "").trim()
+      if (rev === root.iconRevision) return
+      var first = root.iconRevision === ""
+      root.iconRevision = rev
+      if (!first) iconIndexProc.running = true
+    }
+  }
+
+  function parseIconIndex(raw) {
+    var out = ({})
+    var lines = raw.split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var tab = lines[i].indexOf("\t")
+      if (tab <= 0) continue
+      var path = lines[i].slice(tab + 1)
+      if (path.charAt(0) === "/") out[lines[i].slice(0, tab)] = path
+    }
+    root.iconFiles = out
+    root.rebuild()
+  }
+
   function resolveIcon(name) {
+    var rev = root.iconRevision ? "?rev=" + encodeURIComponent(root.iconRevision) : ""
+    if (root.iconFiles[name]) return Util.fileUrl(root.iconFiles[name]) + rev
     var url = Quickshell.iconPath(name, true)
-    if (!url || url.length === 0) url = Quickshell.iconPath("application-x-generic", true)
-    return url
+    if (url && url.length > 0) return url
+    if (root.iconFiles["application-x-generic"]) return Util.fileUrl(root.iconFiles["application-x-generic"]) + rev
+    return Quickshell.iconPath("application-x-generic", true)
   }
 
   function rebuild() {
@@ -543,6 +859,7 @@ Item {
         resolvedIcon: root.resolveIcon(r.iconName)
       })
     }
+    root.layoutRev++
   }
 
   function refreshAll() {
@@ -551,8 +868,25 @@ Item {
     root.rescanNetMounts()
   }
 
+  // Folio (Omarchy's file manager) doesn't take trash:/// and opens Home for
+  // it; it shows its Trash view for the XDG trash folder instead. Other file
+  // managers (Nautilus, Thunar, Nemo) get the trash:/// URI. The folder is
+  // created first: it doesn't exist until something has been trashed.
+  readonly property string trashOpenCmd: [
+    'mkdir -p "$1/files" "$1/info"',
+    'case "$(xdg-mime query default inode/directory 2>/dev/null)" in',
+    '  folio.desktop) exec gio open "$1/files" ;;',
+    '  *) exec gio open trash:/// ;;',
+    'esac'
+  ].join("\n")
+
   function openItem(row) {
     if (!row || !row.path) return
+    if (row.kind === "trash") {
+      var dataHome = Quickshell.env("XDG_DATA_HOME") || (root.home + "/.local/share")
+      Util.execArgv(["bash", "-c", root.trashOpenCmd, "desktop-icons", dataHome + "/Trash"])
+      return
+    }
     Util.execArgv(["gio", "open", row.path])
   }
 
@@ -570,7 +904,7 @@ Item {
   // --------------------------------------------------------------------------
 
   IpcHandler {
-    target: "io.github.linuts.desktop-icons"
+    target: "thecalamityjoe87.desktop-icons"
 
     function refresh() {
       root.refreshAll()
@@ -628,6 +962,7 @@ Item {
     desktopDirProc.running = true
     drivesProc.running = true
     netMountsProc.running = true
+    iconIndexProc.running = true
   }
 
   Connections {
@@ -646,9 +981,10 @@ Item {
     return root.keysPanel || null
   }
 
-  function enterKeys() {
+  function enterKeys(fromMouse) {
     if (root.keysActive) return
-    root.hideWindowsForDesktop()
+    root.keysFromMouse = fromMouse === true
+    if (!root.keysFromMouse) root.hideWindowsForDesktop()
     var target = null
     for (var i = 0; i < panels.instances.length; i++) {
       var p = panels.instances[i]
@@ -666,11 +1002,33 @@ Item {
   }
 
   function leaveKeys() {
+    root.keysFromMouse = false
     root.keysActive = false
     root.keysPanel = null
     root.kbIndex = -1
     root.selectedKey = ""
     root.restoreWindows()
+  }
+
+  // A window taking focus, or a workspace switch, ends the keyboard mode a
+  // desktop click started and any rename, so the desktop never keeps the
+  // keyboard from the app the user went back to.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      var data = event ? String(event.data || "") : ""
+      var windowFocused = name === "activewindowv2" && data.length > 0 && data !== ","
+      if (!windowFocused && name !== "workspacev2") return
+      if (root.renamingKey !== "") root.finishRename(root.renameText(), true)
+      if (root.keysActive && root.keysFromMouse) root.leaveKeys()
+    }
+  }
+
+  // The text in the open rename box, for committing it from outside.
+  property var renameInputItem: null
+  function renameText() {
+    return root.renameInputItem ? root.renameInputItem.text : ""
   }
 
   function selectKb(index) {
@@ -694,20 +1052,32 @@ Item {
     root.selectKb(next)
   }
 
+  // Arrow keys move to the nearest icon in that direction on the grid.
   function kbArrow(dx, dy) {
     var p = root.kbFocusedPanel()
     if (!p || root.itemModel.count === 0) return
     if (root.kbIndex < 0) { root.selectKb(0); return }
-    var rows = p.rowsAvail
-    var cols = p.gridCols
-    var col = Math.min(Math.floor(root.kbIndex / rows), cols - 1)
-    var row = root.kbIndex % rows
-    var t = col + dx
-    if (t < 0 || t >= cols) return
-    var occupied = Math.min(rows, root.itemModel.count - t * rows)
-    var r = row + dy
-    if (r < 0 || r >= occupied) return
-    root.selectKb(t * rows + r)
+    var map = p.placement.map
+    var cur = map[root.itemModel.get(root.kbIndex).key]
+    if (!cur) { root.selectKb(0); return }
+    var best = -1
+    var bestScore = Infinity
+    for (var i = 0; i < root.itemModel.count; i++) {
+      var spot = map[root.itemModel.get(i).key]
+      if (!spot || i === root.kbIndex) continue
+      var along = dx !== 0 ? (spot.col - cur.col) * dx : (spot.row - cur.row) * dy
+      if (along <= 0) continue
+      var across = dx !== 0 ? Math.abs(spot.row - cur.row) : Math.abs(spot.col - cur.col)
+      var score = along * 1000 + across
+      if (score < bestScore) { bestScore = score; best = i }
+    }
+    if (best >= 0) root.selectKb(best)
+  }
+
+  function kbRow() {
+    if (root.kbIndex < 0 || root.kbIndex >= root.itemModel.count) return null
+    var r = root.itemModel.get(root.kbIndex)
+    return { key: r.key, kind: r.kind, label: r.label, path: r.path }
   }
 
   function kbOpen() {
@@ -716,24 +1086,45 @@ Item {
     root.leaveKeys()
   }
 
-  function openContextMenuAtKeys() {
-    console.log("[desktop-icons] openContextMenuAtKeys, count=", root.itemModel.count)
+  // The shortcuts the icon menu shows (Folio's), on the selected icon.
+  // Returns whether the key was one of them.
+  function fileShortcut(panel, event) {
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+    var row = root.kbRow()
+    var onFile = root.canTrash(row)
+    var onItem = !!row && row.kind !== "trash"
+    if (ctrl && shift && event.key === Qt.Key_C) { if (onItem) root.copyPath(row); return true }
+    if (ctrl && shift && event.key === Qt.Key_D) { if (onFile) root.files(["duplicate", row.path]); return true }
+    if (ctrl && !shift && event.key === Qt.Key_C) { if (onItem) root.files(["copy", row.path]); return true }
+    if (ctrl && !shift && event.key === Qt.Key_X) { if (onFile) root.files(["cut", row.path]); return true }
+    if (ctrl && !shift && event.key === Qt.Key_V) { root.files(["paste", root.desktopDir]); return true }
+    if (ctrl && !shift && event.key === Qt.Key_P) { if (root.isFolderLike(row)) root.files(["toggle-pin", row.path]); return true }
+    if (!ctrl && !shift && event.key === Qt.Key_Space) { if (onItem) root.files(["preview", row.path]); return true }
+    if (shift && !ctrl && event.key === Qt.Key_Delete) {
+      if (onFile) root.openContextMenuAtKeys(true, true)
+      return true
+    }
+    return false
+  }
+
+  // Shift+Tab: the desktop menu. Menu key / Shift+F10: the selected icon's.
+  function openContextMenuAtKeys(forItem, armDelete) {
     var p = root.kbFocusedPanel()
     if (!p) return
-    var x, y
-    if (root.itemModel.count === 0) {
-      x = Math.round(p.width / 2)
-      y = Math.round(p.height / 2)
-    } else {
+    var x = Math.round(p.width / 2)
+    var y = Math.round(p.height / 2)
+    var row = null
+    if (root.itemModel.count > 0) {
       if (root.kbIndex < 0) root.selectKb(0)
-      var rows = p.rowsAvail
-      var cols = p.gridCols
-      var col = Math.min(Math.floor(root.kbIndex / rows), cols - 1)
-      var row = root.kbIndex % rows
-      x = Math.round(p.gridX + col * p.panelCellW + p.panelCellW / 2)
-      y = Math.round(p.gridY + row * p.panelCellH + p.panelCellH / 2)
+      row = root.kbRow()
+      var spot = row ? p.placement.map[row.key] : null
+      if (spot) {
+        x = Math.round(p.gridX + spot.col * p.slotW + p.slotW / 2)
+        y = Math.round(p.gridY + spot.row * p.panelCellH + p.panelCellH / 2)
+      }
     }
-    root.openContextMenu(p, x, y, true)
+    root.openContextMenu(p, x, y, true, forItem ? row : null, armDelete === true)
   }
 
   // --------------------------------------------------------------------------
@@ -753,15 +1144,27 @@ Item {
       visible: true
       anchors { top: true; bottom: true; left: true; right: true }
 
-      ScreenMoveRemap {
-        window: panel
-      }
-
       color: "transparent"
       updatesEnabled: true
       WlrLayershell.namespace: "omarchy-desktop-icons"
       WlrLayershell.layer: WlrLayer.Bottom
-      WlrLayershell.keyboardFocus: panel.inKeysMode && !root.ctxOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+      // Taken briefly as Exclusive, which hands the panel the keyboard, then
+      // held as OnDemand, so clicking a window takes it straight back (the
+      // same as Omarchy's own keyboard panels).
+      readonly property bool wantsKeyboard: (panel.inKeysMode && !root.ctxOpen) || root.renamePanel === panel
+      property bool focusPrimed: false
+      onWantsKeyboardChanged: {
+        panel.focusPrimed = false
+        if (panel.wantsKeyboard) focusPrimeTimer.restart()
+      }
+      Timer {
+        id: focusPrimeTimer
+        interval: 150
+        onTriggered: panel.focusPrimed = true
+      }
+      WlrLayershell.keyboardFocus: panel.wantsKeyboard
+        ? (panel.focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
+        : WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
       readonly property var hyproMonitor: Hyprland.monitorFor(modelData)
@@ -777,27 +1180,27 @@ Item {
       readonly property int panelCellH: panelIconPx + (root.settings.showLabels ? Math.round(Style.space(26) * displayScale) : Math.round(Style.space(14) * displayScale))
 
       readonly property int gridUsable: Math.max(1, Math.floor(panel.width - root.sideInset * 2))
-      readonly property int rowsAvail: Math.max(1, Math.floor(panel.height / panelCellH))
-      readonly property int colsFit: Math.max(1, Math.floor(gridUsable / panelCellW))
-      readonly property int gridCols: Math.max(1, Math.min(colsFit, Math.ceil(root.itemModel.count / rowsAvail)))
-      readonly property real gridContentWidth: Math.min(gridUsable, gridCols * panelCellW)
-      readonly property real gridContentHeight: Math.ceil(root.itemModel.count / gridCols) * panelCellH
-      readonly property real gridX: root.settings.align === "right"
-        ? Math.floor(panel.width - root.sideInset - gridContentWidth)
-        : (root.settings.align === "center"
-          ? Math.floor((panel.width - gridContentWidth) / 2)
-          : root.sideInset)
-      readonly property real gridY: root.settings.align === "center"
-        ? Math.floor((panel.height - gridContentHeight) / 2)
-        : root.topInset
+      // A grid over the whole screen below the bar; icons can be put in any cell.
+      readonly property int rowsAvail: Math.max(1, Math.floor((panel.height - root.topInset - root.sideInset) / panelCellH))
+      readonly property int gridCols: Math.max(1, Math.floor(gridUsable / panelCellW))
+      // Columns are stretched to share the width the whole-cell grid would
+      // leave over, so the outer gaps on the left and right match.
+      readonly property real slotW: gridUsable / gridCols
+      readonly property real gridX: root.sideInset
+      readonly property real gridY: root.topInset
+      readonly property var placement: root.placeItems(gridCols, rowsAvail, root.layoutRev)
+
+      function cellAt(x, y) {
+        var col = Math.floor((x - gridX) / slotW)
+        var row = Math.floor((y - gridY) / panelCellH)
+        if (col < 0 || row < 0 || col >= gridCols || row >= rowsAvail) return null
+        return { col: col, row: row }
+      }
 
       readonly property bool inKeysMode: root.keysActive && root.keysPanel === panel
 
       function parkKb() {
-        keyCatcher.forceActiveFocus()
-        if (root.kbIndex >= 0 && root.kbIndex < root.itemModel.count) {
-          grid.positionViewAtIndex(root.kbIndex, GridView.Center)
-        }
+        if (root.renamePanel !== panel) keyCatcher.forceActiveFocus()
       }
 
       onInKeysModeChanged: {
@@ -827,7 +1230,8 @@ Item {
               root.openContextMenu(panel, mouse.x, mouse.y)
               mouse.accepted = true
             } else if (mouse.button === Qt.LeftButton) {
-              root.enterKeys()
+              if (root.renamingKey !== "") root.finishRename(root.renameText(), true)
+              root.enterKeys(true)
             }
           }
         }
@@ -845,8 +1249,20 @@ Item {
             if (event.key === Qt.Key_Escape) {
               root.leaveKeys()
               event.accepted = true
+            } else if (event.key === Qt.Key_F2) {
+              root.startRename(panel, root.kbRow())
+              event.accepted = true
+            } else if (root.fileShortcut(panel, event)) {
+              event.accepted = true
+            } else if (event.key === Qt.Key_Delete) {
+              var doomed = root.kbRow()
+              if (root.canTrash(doomed)) root.trashPaths([doomed.path])
+              event.accepted = true
+            } else if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && shift)) {
+              root.openContextMenuAtKeys(true)
+              event.accepted = true
             } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-              if (event.key === Qt.Key_Backtab || shift) root.openContextMenuAtKeys()
+              if (event.key === Qt.Key_Backtab || shift) root.openContextMenuAtKeys(false)
               else root.kbStep(1)
               event.accepted = true
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -868,80 +1284,178 @@ Item {
           }
         }
 
-        GridView {
-          id: grid
-          x: panel.gridX
-          y: panel.gridY
-          width: panel.gridContentWidth
-          height: panel.gridContentHeight
-          model: itemModel
-          cellWidth: panel.panelCellW
-          cellHeight: panel.panelCellH
-          interactive: false
-          clip: true
-          cacheBuffer: 0
-          enabled: panel.showDesktopIcons
+        // Where an icon dragged on this panel would land.
+        Rectangle {
+          readonly property var spot: root.dragPanel === panel && !root.dragOverTrash ? root.dragCell : null
+          visible: !!spot
+          x: spot ? panel.gridX + spot.col * panel.slotW : 0
+          y: spot ? panel.gridY + spot.row * panel.panelCellH : 0
+          width: panel.slotW
+          height: panel.panelCellH
+          radius: Math.max(2, Style.cornerRadius / 2)
+          color: Qt.rgba(1, 1, 1, 0.06)
+          border.width: Math.max(1, Style.space(1))
+          border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.7)
+        }
 
-          property QtObject host: root
-          property QtObject hostWindow: panel
-          property int iconPx: panel.panelIconPx
+        // Icons sit at grid cells: a saved position when they have one (see
+        // placeItems), otherwise the next free cell in sort order.
+        Repeater {
+          model: root.itemModel
 
-        delegate: Component {
-          id: itemDelegate
-
-          Item {
+          delegate: Item {
             id: cell
-            width: GridView.view.cellWidth
-            height: GridView.view.cellHeight
+            required property int index
+            required property string key
+            required property string kind
+            required property string label
+            required property string path
+            required property string resolvedIcon
+
+            readonly property var spot: panel.placement.map[cell.key]
+            visible: !!spot && panel.showDesktopIcons
+            x: spot ? panel.gridX + spot.col * panel.slotW : 0
+            y: spot ? panel.gridY + spot.row * panel.panelCellH : 0
+            z: cellMouse.drag.active ? 10 : 0
+            width: panel.slotW
+            height: panel.panelCellH
 
             readonly property bool hovered: cellMouse.containsMouse
-            readonly property bool isSelected: cell.host.selectedKey === model.key
-            readonly property bool showLabels: cell.host.settings.showLabels
-            readonly property int iconPx: GridView.view.iconPx
-            readonly property QtObject host: grid.host
-            readonly property QtObject hostWindow: grid.hostWindow
+            readonly property bool isSelected: root.selectedKey === cell.key
+            readonly property bool renaming: root.renamingKey === cell.key && root.renamePanel === panel
+            readonly property bool dropHot: cell.kind === "trash"
+              && ((root.dragPanel === panel && root.dragOverTrash) || trashDrop.containsDrag)
 
-            Rectangle {
-              id: highlight
-              anchors.fill: parent
-              anchors.margins: Math.max(1, Style.space(1))
-              radius: Math.max(2, Style.cornerRadius / 2)
-              color: cell.hovered ? Qt.rgba(1, 1, 1, 0.12)
-                                  : (cell.isSelected ? Qt.rgba(1, 1, 1, 0.07) : "transparent")
-              visible: cell.hovered || cell.isSelected
-
-              Behavior on color { ColorAnimation { duration: 90 } }
+            function row() {
+              return { key: cell.key, kind: cell.kind, label: cell.label, path: cell.path }
             }
 
-            Image {
-              id: iconImg
-              width: cell.iconPx
-              height: cell.iconPx
-              anchors.top: parent.top
-              anchors.topMargin: Math.max(2, Style.space(3))
-              anchors.horizontalCenter: parent.horizontalCenter
-              source: model.resolvedIcon
-              fillMode: Image.PreserveAspectFit
-              mipmap: true
-              smooth: true
-            }
+            // Everything that moves with the pointer while dragging.
+            Item {
+              id: body
+              width: cell.width
+              height: cell.height
+              opacity: cellMouse.drag.active ? 0.8 : 1
 
-            Text {
-              id: label
-              anchors.top: iconImg.bottom
-              anchors.topMargin: Math.max(1, Style.space(1))
-              anchors.left: parent.left
-              anchors.right: parent.right
-              horizontalAlignment: Text.AlignHCenter
-              verticalAlignment: Text.AlignTop
-              text: model.label
-              elide: Text.ElideMiddle
-              maximumLineCount: 1
-              visible: cell.showLabels
-              color: Color.foreground
-              textFormat: Text.PlainText
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.body
+              Rectangle {
+                anchors.fill: parent
+                anchors.margins: Math.max(1, Style.space(1))
+                radius: Math.max(2, Style.cornerRadius / 2)
+                color: cell.dropHot
+                  ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.3)
+                  : (cell.hovered ? Qt.rgba(1, 1, 1, 0.12)
+                    : (cell.isSelected ? Qt.rgba(1, 1, 1, 0.07) : "transparent"))
+                visible: cell.hovered || cell.isSelected || cell.dropHot
+
+                Behavior on color { ColorAnimation { duration: 90 } }
+              }
+
+              Image {
+                id: iconImg
+                width: panel.panelIconPx
+                height: panel.panelIconPx
+                anchors.top: parent.top
+                anchors.topMargin: Math.max(2, Style.space(3))
+                anchors.horizontalCenter: parent.horizontalCenter
+                source: cell.dropHot && root.trashOpenIcon !== "" ? root.trashOpenIcon : cell.resolvedIcon
+                scale: cell.dropHot ? 1.08 : 1
+                rotation: cell.dropHot && root.trashOpenIcon === "" ? -8 : 0
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+                Behavior on rotation { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                // Decode at the drawn size in physical pixels. The window's own
+                // ratio is the real fractional scale (e.g. 1.6); Screen's is
+                // rounded to a whole number, which would decode at 2x and blur
+                // on the way down.
+                readonly property real dpr: panel.devicePixelRatio > 0 ? panel.devicePixelRatio : Screen.devicePixelRatio
+                sourceSize: Qt.size(Math.ceil(panel.panelIconPx * dpr), Math.ceil(panel.panelIconPx * dpr))
+                fillMode: Image.PreserveAspectFit
+                mipmap: true
+                smooth: true
+              }
+
+              Text {
+                id: labelText
+                anchors.top: iconImg.bottom
+                anchors.topMargin: Math.max(1, Style.space(1))
+                anchors.left: parent.left
+                anchors.right: parent.right
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignTop
+                text: cell.label
+                elide: Text.ElideMiddle
+                maximumLineCount: 1
+                visible: root.settings.showLabels && !cell.renaming
+                color: Commons.Color.foreground
+                textFormat: Text.PlainText
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.body
+              }
+
+              // Inline rename: Enter or a click elsewhere keeps the name,
+              // Escape puts the old one back.
+              Rectangle {
+                id: renameBox
+                visible: cell.renaming
+                anchors.top: iconImg.bottom
+                anchors.topMargin: Math.max(1, Style.space(1))
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(cell.width, Math.min(renameInput.contentWidth + Style.space(12), cell.width * 2.2))
+                height: renameInput.implicitHeight + Style.space(4)
+                radius: Math.max(2, Style.cornerRadius / 2)
+                color: Commons.Color.menu.background
+                border.width: Math.max(1, Style.space(1))
+                border.color: Commons.Color.accent
+
+                TextInput {
+                  id: renameInput
+                  property bool hadFocus: false
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(4)
+                  anchors.rightMargin: Style.space(4)
+                  verticalAlignment: TextInput.AlignVCenter
+                  horizontalAlignment: TextInput.AlignHCenter
+                  clip: true
+                  selectByMouse: true
+                  color: Commons.Color.menu.text
+                  selectionColor: Commons.Color.accent
+                  selectedTextColor: Commons.Color.menu.selectedText
+                  font.family: Style.font.menuFamily
+                  font.pixelSize: Style.font.body
+
+                  function begin() {
+                    root.renameInputItem = renameInput
+                    text = cell.label
+                    // The name without its extension is selected, as in Files.
+                    var dot = cell.kind === "file" ? text.lastIndexOf(".") : -1
+                    forceActiveFocus()
+                    select(0, dot > 0 ? dot : text.length)
+                  }
+
+                  Connections {
+                    target: cell
+                    function onRenamingChanged() {
+                      renameInput.hadFocus = false
+                      if (cell.renaming) renameFocus.restart()
+                    }
+                  }
+
+                  // The panel only takes the keyboard once it is asked to, so
+                  // focus is given a moment to arrive.
+                  Timer {
+                    id: renameFocus
+                    interval: 60
+                    onTriggered: renameInput.begin()
+                  }
+
+                  onActiveFocusChanged: {
+                    if (activeFocus) hadFocus = true
+                    else if (hadFocus && cell.renaming) root.finishRename(text, true)
+                  }
+                  Keys.onReturnPressed: root.finishRename(text, true)
+                  Keys.onEnterPressed: root.finishRename(text, true)
+                  Keys.onEscapePressed: root.finishRename(text, false)
+                }
+              }
             }
 
             MouseArea {
@@ -949,22 +1463,75 @@ Item {
               anchors.fill: parent
               acceptedButtons: Qt.LeftButton | Qt.RightButton
               hoverEnabled: true
-              onEntered: cell.host.selectedKey = model.key
+              enabled: !cell.renaming
+              drag.target: body
+              drag.threshold: Math.max(4, Style.space(6))
+              property bool dragged: false
+
+              function bodyCenter() {
+                return body.mapToItem(desktopSurface, body.width / 2, body.height / 2)
+              }
+
+              onEntered: root.selectedKey = cell.key
+              onPressed: function(mouse) {
+                dragged = false
+                // Right-drags don't move icons.
+                if (mouse.button !== Qt.LeftButton) drag.target = null
+                else drag.target = body
+              }
+              onPositionChanged: {
+                if (!drag.active) return
+                dragged = true
+                var c = bodyCenter()
+                root.dragHover(panel, cell.row(), c.x, c.y)
+              }
+              onReleased: {
+                if (!dragged) return
+                var c = bodyCenter()
+                body.x = 0
+                body.y = 0
+                root.dropItem(panel, cell.row(), c.x, c.y)
+              }
               onClicked: function(mouse) {
+                if (dragged) return
                 if (mouse.button === Qt.LeftButton) {
-                  cell.host.openItem(model)
-                  cell.host.selectedKey = model.key
-                  cell.host.kbIndex = index
+                  if (root.settings.openOn !== "double") root.openItem(cell.row())
+                  root.selectedKey = cell.key
+                  root.kbIndex = cell.index
                 } else if (mouse.button === Qt.RightButton) {
-                  var win = cell.hostWindow
-                  var p = cell.mapToItem(win.contentItem, cell.width / 2, cell.height / 2)
-                  cell.host.openContextMenu(win, p.x, p.y)
+                  root.selectedKey = cell.key
+                  root.kbIndex = cell.index
+                  var p = cell.mapToItem(panel.contentItem, cell.width / 2, cell.height / 2)
+                  root.openContextMenu(panel, p.x, p.y, false, cell.row())
                 }
+              }
+              onDoubleClicked: function(mouse) {
+                if (dragged || mouse.button !== Qt.LeftButton || root.settings.openOn !== "double") return
+                root.openItem(cell.row())
+                root.selectedKey = cell.key
+                root.kbIndex = cell.index
+              }
+            }
+
+            // Files dragged in from other apps (Files, a browser) and dropped
+            // on the Trash icon are moved to the trash.
+            DropArea {
+              id: trashDrop
+              anchors.fill: parent
+              enabled: cell.kind === "trash"
+              keys: ["text/uri-list"]
+              onEntered: function(drag) {
+                if (drag.hasUrls) drag.accept(Qt.MoveAction)
+                else drag.accepted = false
+              }
+              onDropped: function(drop) {
+                if (!drop.hasUrls) return
+                root.trashUrls(drop.urls)
+                drop.accept(Qt.MoveAction)
               }
             }
           }
         }
-      }
       }
     }
   }
@@ -973,18 +1540,66 @@ Item {
   // Context menu.
   // --------------------------------------------------------------------------
 
-  function openContextMenu(window, x, y, fromKeys) {
+  // File actions behind the icon menu, which mirrors Folio's
+  // (bin/desktop-icons-files does what each of its entries does).
+  readonly property string filesHelper: decodeURIComponent(String(Qt.resolvedUrl("bin/desktop-icons-files")).replace(/^file:\/\//, ""))
+
+  function files(args) {
+    Util.execArgv([root.filesHelper].concat(args))
+  }
+
+  // Icons that are folders, as Folio's menu treats them: they open, pin,
+  // take pastes and open a terminal.
+  function isFolderLike(row) {
+    return !!row && (row.kind === "folder" || row.kind === "home" || row.kind === "drive" || row.kind === "netmount")
+  }
+
+  // What the menu needs to know about an icon that only the file can tell:
+  // its type and apps, whether it's an archive, can run, is pinned.
+  Process {
+    id: infoProc
+    property string forPath: ""
+    stdout: StdioCollector { id: infoOut; waitForEnd: true }
+    onExited: {
+      if (!ctxMenu.target || ctxMenu.target.path !== infoProc.forPath) return
+      try { ctxMenu.info = JSON.parse(infoOut.text || "null") } catch (e) { ctxMenu.info = null }
+    }
+  }
+
+  function loadInfo(row) {
+    ctxMenu.info = null
+    if (!row || row.kind === "trash" || !row.path) return
+    infoProc.running = false
+    infoProc.forPath = row.path
+    infoProc.command = [root.filesHelper, "info", row.path]
+    infoProc.running = true
+  }
+
+  // target: the icon the menu is for, or null for the desktop menu.
+  // armDelete: opened by Shift+Delete, on the Delete… row, asking to confirm.
+  function openContextMenu(window, x, y, fromKeys, target, armDelete) {
     ctxMenu.open = false
     Qt.callLater(function() {
+      ctxMenu.target = target || null
+      ctxMenu.panel = window
+      ctxMenu.armed = armDelete ? "delete" : ""
+      ctxMenu.shifted = false
+      ctxMenu.flyoutRow = null
+      ctxMenu.flyoutKb = -1
+      root.loadInfo(ctxMenu.target)
       ctxAnchor.window = window
       ctxAnchor.rect.x = Math.round(x)
       ctxAnchor.rect.y = Math.round(y)
       ctxMenu.kbRow = -1
       ctxMenu.open = true
       root.ctxOpen = true
-      if (fromKeys) {
-        menuKey.focus = true
-        menuKey.forceActiveFocus()
+      menuKey.focus = true
+      menuKey.forceActiveFocus()
+      if (armDelete) {
+        var rows = ctxMenu.menuRows()
+        ctxMenu.kbRow = rows.indexOf(trashRow)
+        ctxMenu.paintRows()
+      } else if (fromKeys) {
         ctxMenu.stepRow(1)
       }
     })
@@ -996,15 +1611,39 @@ Item {
     color: "transparent"
     property bool open: false
     property int kbRow: -1
+    property var target: null
+    property var panel: null
+    // A destructive row clicked once ("delete" or "empty") asks for a second.
+    property string armed: ""
+    readonly property bool targetFile: root.canTrash(ctxMenu.target)
+    readonly property bool targetFolder: root.isFolderLike(ctxMenu.target)
+    readonly property bool targetTrash: !!ctxMenu.target && ctxMenu.target.kind === "trash"
+    // From bin/desktop-icons-files info, once it answers; null until then.
+    property var info: null
+    readonly property bool archive: !!ctxMenu.info && ctxMenu.info.archive === true
+    // Shift held: Trash becomes Delete…, as in Folio.
+    property bool shifted: false
+    // The Open With row while its submenu is open, and the submenu's
+    // keyboard row.
+    property var flyoutRow: null
+    property int flyoutKb: -1
+    readonly property var flyoutApps: ctxMenu.info && ctxMenu.info.apps ? ctxMenu.info.apps : []
+
+
+    function run(fn) {
+      ctxMenu.open = false
+      fn()
+    }
     visible: open
     implicitWidth: menuCard.implicitWidth
     implicitHeight: menuCard.implicitHeight
 
     function menuRows() {
       var out = []
-      for (var i = 0; i < rowList.children.length; i++) {
-        var c = rowList.children[i]
-        if (c.menuFocusable) out.push(c)
+      var list = ctxMenu.target ? itemRows : settingsRows
+      for (var i = 0; i < list.children.length; i++) {
+        var c = list.children[i]
+        if (c.menuFocusable && c.visible) out.push(c)
       }
       return out
     }
@@ -1035,9 +1674,40 @@ Item {
       visible: ctxMenu.open
 
       Keys.priority: Keys.BeforeItem
+      Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_Shift) ctxMenu.shifted = false
+      }
       Keys.onPressed: function(event) {
         var shift = (event.modifiers & Qt.ShiftModifier) !== 0
-        if (event.key === Qt.Key_Escape) {
+        if (event.key === Qt.Key_Shift) {
+          ctxMenu.shifted = true
+          return
+        }
+        // The Open With submenu, while it has the keyboard.
+        if (ctxMenu.flyoutRow && ctxMenu.flyoutKb >= 0) {
+          var n = ctxMenu.flyoutApps.length
+          if (event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
+            ctxMenu.flyoutKb = (ctxMenu.flyoutKb + 1) % n
+          } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Backtab) {
+            ctxMenu.flyoutKb = (ctxMenu.flyoutKb - 1 + n) % n
+          } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            ctxMenu.openWith(ctxMenu.flyoutApps[ctxMenu.flyoutKb])
+          } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Escape) {
+            ctxMenu.flyoutRow = null
+            ctxMenu.flyoutKb = -1
+          }
+          event.accepted = true
+          return
+        }
+        if (event.key === Qt.Key_Right) {
+          var rows = ctxMenu.menuRows()
+          var at = rows[ctxMenu.kbRow]
+          if (at && at.chevron) {
+            ctxMenu.flyoutRow = at
+            ctxMenu.flyoutKb = 0
+          }
+          event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
           ctxMenu.open = false
           event.accepted = true
         } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab || event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
@@ -1051,9 +1721,81 @@ Item {
       }
     }
 
+    function openWith(app) {
+      if (!app || !ctxMenu.target) return
+      var path = ctxMenu.target.path
+      ctxMenu.run(function() { root.files(["open-with", app.id, path]) })
+    }
+
+    // Moving onto any other row closes the submenu, as in Folio.
+    function closeFlyoutOnEnter(list) {
+      for (var i = 0; i < list.children.length; i++) {
+        var c = list.children[i]
+        if (c && c.chevron === false && c.entered) c.entered.connect(function() { ctxMenu.flyoutRow = null; ctxMenu.flyoutKb = -1 })
+      }
+    }
+
+    // Open With's submenu: every app that says it opens this type, the
+    // default first.
+    PopupWindow {
+      id: withMenu
+      visible: ctxMenu.open && ctxMenu.flyoutRow !== null && ctxMenu.flyoutApps.length > 0
+      color: "transparent"
+      implicitWidth: withCard.implicitWidth
+      implicitHeight: withCard.implicitHeight
+
+      anchor {
+        id: withAnchor
+        window: ctxMenu
+        edges: Edges.Right | Edges.Top
+        gravity: Edges.Right | Edges.Bottom
+        adjustment: PopupAdjustment.FlipX | PopupAdjustment.Slide
+        onAnchoring: {
+          var r = ctxMenu.flyoutRow
+          if (!r) return
+          var rect = ctxMenu.contentItem.mapFromItem(r, 0, 0, r.width, r.height)
+          withAnchor.rect.x = Math.round(rect.x)
+          withAnchor.rect.y = Math.round(rect.y) - menuCard.contentTopInset
+          withAnchor.rect.width = Math.round(rect.width) + menuCard.contentRightInset
+          withAnchor.rect.height = Math.round(rect.height)
+        }
+      }
+
+      BorderSurface {
+        id: withCard
+        color: Commons.Color.menu.background
+        borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(1)))
+        radius: Style.cornerRadius
+        padding: Style.spacing.xs
+        implicitWidth: Math.round(Style.space(220))
+        implicitHeight: withRows.implicitHeight + contentTopInset + contentBottomInset
+
+        ColumnLayout {
+          id: withRows
+          anchors.fill: parent
+          anchors.topMargin: withCard.contentTopInset
+          anchors.bottomMargin: withCard.contentBottomInset
+          anchors.leftMargin: withCard.contentLeftInset
+          anchors.rightMargin: withCard.contentRightInset
+          spacing: Math.max(1, Style.spacing.hairline)
+
+          Repeater {
+            model: ctxMenu.flyoutApps
+            delegate: MenuActionRow {
+              required property var modelData
+              required property int index
+              label: modelData.isDefault ? modelData.name + " (default)" : modelData.name
+              keyed: ctxMenu.flyoutKb === index
+              onTrigger: ctxMenu.openWith(modelData)
+            }
+          }
+        }
+      }
+    }
+
     HyprlandFocusGrab {
       active: ctxMenu.open
-      windows: [ctxMenu]
+      windows: [ctxMenu, withMenu]
       onCleared: {
         ctxMenu.open = false
         root.leaveKeys()
@@ -1084,8 +1826,8 @@ Item {
 
     BorderSurface {
       id: menuCard
-      color: Color.menu.background
-      borderSpec: Border.surfaceSpec("menu", "border", Color.menu.border, Math.max(1, Style.space(1)))
+      color: Commons.Color.menu.background
+      borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(1)))
       radius: Style.cornerRadius
       padding: Style.spacing.xs
       implicitWidth: Math.round(Style.space(252))
@@ -1103,36 +1845,205 @@ Item {
         anchors.rightMargin: menuCard.contentRightInset
         spacing: Math.max(1, Style.spacing.hairline)
 
-        MenuSectionTitle { text: "Sort By" }
-        MenuRadioRow { label: "Name"; selected: root.settings.sortBy === "name"; onChosen: root.setSetting("sortBy", "name") }
-        MenuRadioRow { label: "Type"; selected: root.settings.sortBy === "type"; onChosen: root.setSetting("sortBy", "type") }
-        MenuRadioRow { label: "Size"; selected: root.settings.sortBy === "size"; onChosen: root.setSetting("sortBy", "size") }
-        MenuToggleRow { label: "Reverse order"; checked: root.settings.sortDesc; onToggled: root.setSetting("sortDesc", !root.settings.sortDesc) }
+        // The selected icon's menu: Folio's right-click menu, entry for
+        // entry, apart from the Trash icon, which keeps its own.
+        ColumnLayout {
+          id: itemRows
+          Layout.fillWidth: true
+          visible: !!ctxMenu.target
+          spacing: Math.max(1, Style.spacing.hairline)
+          Component.onCompleted: ctxMenu.closeFlyoutOnEnter(itemRows)
 
-        MenuSeparator {}
+          // Trash.
+          MenuSectionTitle { visible: ctxMenu.targetTrash; text: "Trash" }
+          MenuActionRow {
+            label: "Open"
+            visible: ctxMenu.targetTrash
+            onTrigger: ctxMenu.run(function() { root.openItem(ctxMenu.target) })
+          }
+          MenuSeparator { visible: ctxMenu.targetTrash }
+          MenuActionRow {
+            label: ctxMenu.armed === "empty" ? "Click again to empty the Trash" : "Empty Trash…"
+            danger: ctxMenu.armed === "empty"
+            visible: ctxMenu.targetTrash
+            onTrigger: {
+              if (ctxMenu.armed !== "empty") { ctxMenu.armed = "empty"; return }
+              ctxMenu.run(function() { root.emptyTrash() })
+            }
+          }
 
-        MenuSectionTitle { text: "Appearance" }
-        MenuRadioRow { label: "Align left"; selected: root.settings.align === "left"; onChosen: root.setSetting("align", "left") }
-        MenuRadioRow { label: "Align center"; selected: root.settings.align === "center"; onChosen: root.setSetting("align", "center") }
-        MenuRadioRow { label: "Align right"; selected: root.settings.align === "right"; onChosen: root.setSetting("align", "right") }
-        MenuRadioRow { label: "Small icons"; selected: root.settings.iconSize === "small"; onChosen: root.setSetting("iconSize", "small") }
-        MenuRadioRow { label: "Medium icons"; selected: root.settings.iconSize === "medium"; onChosen: root.setSetting("iconSize", "medium") }
-        MenuRadioRow { label: "Large icons"; selected: root.settings.iconSize === "large"; onChosen: root.setSetting("iconSize", "large") }
-        MenuToggleRow { label: "Show labels"; checked: root.settings.showLabels; onToggled: root.setSetting("showLabels", !root.settings.showLabels) }
-        MenuToggleRow { label: "Hide while windows open"; checked: root.settings.autoHide; onToggled: root.setSetting("autoHide", !root.settings.autoHide) }
+          // Everything else: files, folders, Home, drives and network mounts.
+          MenuActionRow {
+            // Names the app it opens in, as Folio does: "Open With Files".
+            label: ctxMenu.targetFolder ? "Open Folder"
+              : ctxMenu.archive ? "Extract"
+              : (ctxMenu.info && ctxMenu.info.defaultApp) ? "Open With " + ctxMenu.info.defaultApp
+              : "Open"
+            keys: "\u23ce"
+            visible: !!ctxMenu.target && !ctxMenu.targetTrash && !(ctxMenu.info && ctxMenu.info.mime === "inode/symlink")
+            onTrigger: {
+              var row = ctxMenu.target
+              if (ctxMenu.archive) ctxMenu.run(function() { root.files(["extract", row.path]) })
+              else ctxMenu.run(function() { root.openItem(row) })
+            }
+          }
+          MenuActionRow {
+            id: openWithRow
+            label: "Open With"
+            chevron: true
+            visible: !ctxMenu.targetTrash && ctxMenu.flyoutApps.length > 0
+            onEntered: ctxMenu.flyoutRow = openWithRow
+            onTrigger: ctxMenu.flyoutRow = openWithRow
+          }
+          MenuActionRow {
+            label: "Preview"
+            keys: "Space"
+            visible: !!ctxMenu.target && !ctxMenu.targetTrash
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["preview", p]) }) }
+          }
+          MenuActionRow {
+            label: ctxMenu.info && ctxMenu.info.pinned ? "Unpin" : "Pin"
+            keys: "Ctrl+P"
+            visible: ctxMenu.targetFolder
+            onTrigger: {
+              var p = ctxMenu.target.path
+              var verb = ctxMenu.info && ctxMenu.info.pinned ? "unpin" : "pin"
+              ctxMenu.run(function() { root.files([verb, p]) })
+            }
+          }
+          MenuSeparator { visible: !!ctxMenu.target && !ctxMenu.targetTrash }
+          MenuActionRow {
+            label: "Rename…"
+            keys: "F2"
+            visible: ctxMenu.targetFile
+            onTrigger: {
+              var row = ctxMenu.target
+              var panel = ctxMenu.panel
+              ctxMenu.run(function() { root.startRename(panel, row) })
+            }
+          }
+          MenuActionRow {
+            label: "Duplicate"
+            keys: "Ctrl+Shift+D"
+            visible: ctxMenu.targetFile
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["duplicate", p]) }) }
+          }
+          MenuActionRow {
+            label: "Copy"
+            keys: "Ctrl+C"
+            visible: !!ctxMenu.target && !ctxMenu.targetTrash
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["copy", p]) }) }
+          }
+          MenuActionRow {
+            label: "Cut"
+            keys: "Ctrl+X"
+            visible: ctxMenu.targetFile
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["cut", p]) }) }
+          }
+          MenuActionRow {
+            label: "Paste Into Folder"
+            visible: ctxMenu.targetFolder
+            rowEnabled: !!ctxMenu.info && ctxMenu.info.canPaste === true
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["paste", p]) }) }
+          }
+          MenuActionRow {
+            label: "Copy Path"
+            keys: "Ctrl+Shift+C"
+            visible: !!ctxMenu.target && !ctxMenu.targetTrash
+            onTrigger: ctxMenu.run(function() { root.copyPath(ctxMenu.target) })
+          }
+          MenuSeparator { visible: !!ctxMenu.target && !ctxMenu.targetTrash }
+          MenuActionRow {
+            label: "Compress"
+            visible: ctxMenu.targetFile && !ctxMenu.archive
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["compress", p]) }) }
+          }
+          MenuActionRow {
+            label: ctxMenu.info && ctxMenu.info.runs ? "Make Not Executable" : "Make Executable"
+            visible: ctxMenu.targetFile && !!ctxMenu.info && ctxMenu.info.canRun === true
+            onTrigger: {
+              var p = ctxMenu.target.path
+              var on = !(ctxMenu.info && ctxMenu.info.runs)
+              ctxMenu.run(function() { root.files(["executable", on ? "on" : "off", p]) })
+            }
+          }
+          MenuActionRow {
+            label: "Open Terminal Here"
+            visible: ctxMenu.targetFolder
+            onTrigger: { var p = ctxMenu.target.path; ctxMenu.run(function() { root.files(["terminal", p]) }) }
+          }
+          MenuSeparator { visible: ctxMenu.targetFile }
+          // Trash moves it to the Trash; with Shift held it becomes Delete…,
+          // which deletes for good after a second click.
+          MenuActionRow {
+            id: trashRow
+            readonly property bool forGood: ctxMenu.shifted || ctxMenu.armed === "delete"
+            label: ctxMenu.armed === "delete" ? "Click again to delete for good" : (forGood ? "Delete…" : "Trash")
+            keys: ctxMenu.armed === "delete" ? "" : (forGood ? "Shift+Delete" : "Delete")
+            danger: ctxMenu.armed === "delete"
+            visible: ctxMenu.targetFile
+            onTrigger: {
+              if (trashRow.forGood || trashRow.shiftClick) {
+                if (ctxMenu.armed !== "delete") { ctxMenu.armed = "delete"; return }
+                var row = ctxMenu.target
+                ctxMenu.run(function() { root.deletePermanently(row) })
+              } else {
+                var p = ctxMenu.target.path
+                ctxMenu.run(function() { root.trashPaths([p]) })
+              }
+            }
+          }
+        }
 
-        MenuSeparator {}
+        // The desktop menu.
+        ColumnLayout {
+          id: settingsRows
+          Layout.fillWidth: true
+          visible: !ctxMenu.target
+          spacing: Math.max(1, Style.spacing.hairline)
 
-        MenuSectionTitle { text: "Show On Desktop" }
-        MenuToggleRow { label: "Desktop files"; checked: root.settings.showDesktopFiles; onToggled: root.setSetting("showDesktopFiles", !root.settings.showDesktopFiles) }
-        MenuToggleRow { label: "Mounted drives"; checked: root.settings.showDrives; onToggled: root.setSetting("showDrives", !root.settings.showDrives) }
-        MenuToggleRow { label: "Network mounts"; checked: root.settings.showNetworkMounts; onToggled: root.setSetting("showNetworkMounts", !root.settings.showNetworkMounts) }
-        MenuToggleRow { label: "Home folder"; checked: root.settings.showHome; onToggled: root.setSetting("showHome", !root.settings.showHome) }
-        MenuToggleRow { label: "Trash"; checked: root.settings.showTrash; onToggled: root.setSetting("showTrash", !root.settings.showTrash) }
+          MenuActionRow { label: "New Folder"; onTrigger: ctxMenu.run(function() { root.newFolder() }) }
+          MenuActionRow { label: "Clean Up"; onTrigger: ctxMenu.run(function() { root.cleanUp() }) }
 
-        MenuSeparator {}
+          MenuSeparator {}
 
-        MenuActionRow { label: "Refresh"; onTrigger: root.refreshAll() }
+            MenuSectionTitle { text: "Sort By" }
+            MenuRadioRow { label: "Name"; selected: root.settings.sortBy === "name"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "name") } }
+            MenuRadioRow { label: "Type"; selected: root.settings.sortBy === "type"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "type") } }
+            MenuRadioRow { label: "Size"; selected: root.settings.sortBy === "size"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "size") } }
+            MenuToggleRow { label: "Reverse order"; checked: root.settings.sortDesc; onToggled: { root.cleanUp(); root.setSetting("sortDesc", !root.settings.sortDesc) } }
+
+            MenuSeparator {}
+
+            MenuSectionTitle { text: "Appearance" }
+            MenuRadioRow { label: "Align left"; selected: root.settings.align === "left"; onChosen: root.setSetting("align", "left") }
+            MenuRadioRow { label: "Align center"; selected: root.settings.align === "center"; onChosen: root.setSetting("align", "center") }
+            MenuRadioRow { label: "Align right"; selected: root.settings.align === "right"; onChosen: root.setSetting("align", "right") }
+            MenuRadioRow { label: "Small icons"; selected: root.settings.iconSize === "small"; onChosen: root.setSetting("iconSize", "small") }
+            MenuRadioRow { label: "Medium icons"; selected: root.settings.iconSize === "medium"; onChosen: root.setSetting("iconSize", "medium") }
+            MenuRadioRow { label: "Large icons"; selected: root.settings.iconSize === "large"; onChosen: root.setSetting("iconSize", "large") }
+            MenuToggleRow { label: "Show labels"; checked: root.settings.showLabels; onToggled: root.setSetting("showLabels", !root.settings.showLabels) }
+            MenuToggleRow { label: "Hide while windows open"; checked: root.settings.autoHide; onToggled: root.setSetting("autoHide", !root.settings.autoHide) }
+
+            MenuSeparator {}
+
+            MenuSectionTitle { text: "Open Items With" }
+            MenuRadioRow { label: "Single click"; selected: root.settings.openOn !== "double"; onChosen: root.setSetting("openOn", "single") }
+            MenuRadioRow { label: "Double click"; selected: root.settings.openOn === "double"; onChosen: root.setSetting("openOn", "double") }
+
+            MenuSeparator {}
+
+            MenuSectionTitle { text: "Show On Desktop" }
+            MenuToggleRow { label: "Desktop files"; checked: root.settings.showDesktopFiles; onToggled: root.setSetting("showDesktopFiles", !root.settings.showDesktopFiles) }
+            MenuToggleRow { label: "Mounted drives"; checked: root.settings.showDrives; onToggled: root.setSetting("showDrives", !root.settings.showDrives) }
+            MenuToggleRow { label: "Network mounts"; checked: root.settings.showNetworkMounts; onToggled: root.setSetting("showNetworkMounts", !root.settings.showNetworkMounts) }
+            MenuToggleRow { label: "Home folder"; checked: root.settings.showHome; onToggled: root.setSetting("showHome", !root.settings.showHome) }
+            MenuToggleRow { label: "Trash"; checked: root.settings.showTrash; onToggled: root.setSetting("showTrash", !root.settings.showTrash) }
+
+            MenuSeparator {}
+
+            MenuActionRow { label: "Refresh"; onTrigger: root.refreshAll() }
+        }
       }
     }
   }

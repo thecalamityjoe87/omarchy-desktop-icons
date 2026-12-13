@@ -7,6 +7,9 @@ function defaultSettings() {
     iconSize: "medium",
     iconScale: 1.0,
     showLabels: true,
+    // "single": a click opens an item. "double": a click selects it and a
+    // double-click opens it.
+    openOn: "single",
     align: "left",
     autoHide: true,
     showDesktopFiles: true,

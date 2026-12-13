@@ -4,6 +4,11 @@ Desktop icons for Omarchy: files and folders from `~/Desktop`, mounted drives,
 network mounts, plus Home and Trash — with sorting, icon size, alignment, and
 keyboard navigation that covers every feature.
 
+Forked from [desktop-icons](https://github.com/linuts/desktop-icons) by
+Alexander Libby, and released under the same MIT license. This fork adds
+drag-and-drop arrangement, dropping onto the Trash, rename and delete from the
+icon menu, single- or double-click opening, and Omarchy's own icon set.
+
 ![Desktop Icons](preview.png)
 
 ## The Omarchy way
@@ -12,7 +17,7 @@ This is a native Omarchy **plugin**, built the way Omarchy expects plugins to
 be built, so it behaves like the built-ins rather than like a bolted-on sidecar:
 
 - **A manifest**: `manifest.json` declares `schemaVersion: 1`, a namespaced id
-  (`io.github.linuts.desktop-icons`), a `service` kind, and the QML entry point.
+  (`thecalamityjoe87.desktop-icons`), a `service` kind, and the QML entry point.
   It passes `omarchy plugin validate` and the same checks the marketplace runs.
 - **Runs inside the long-running shell**: no second Quickshell process, no
   privileged installers. The plugin shares the shell process, modules, and
@@ -33,7 +38,7 @@ be built, so it behaves like the built-ins rather than like a bolted-on sidecar:
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/linuts/desktop-icons.git --enable
+omarchy plugin add https://github.com/thecalamityjoe87/desktop-icons.git --enable
 ```
 
 ## Usage
@@ -45,7 +50,40 @@ Icons are drawn on the desktop layer below windows. The desktop shows:
 - Network mounts (SSHFS, NFS, SMB/CIFS, Ceph, 9p, WebDAV, rclone)
 - **Home** and **Trash** shortcuts
 
-Left-click an item to open it. Right-click the desktop or an item to open the
+Drag icons to arrange them on a grid: they stay where you put them (saved in
+`~/.local/state/omarchy/desktop-icons/positions.json`), dropping one on another
+swaps the two, and new files fill the free cells. **Clean Up** in the desktop
+menu, or picking a sort order, lines them up again. Drop files or folders on
+the **Trash** icon to move them to the trash, from the desktop or dragged in
+from Files.
+
+Right-clicking an icon opens the same menu Folio, Omarchy's file manager, shows
+for it, with each entry's shortcut on the right:
+
+- **Open With *App*** (or **Open Folder**, or **Extract** for an archive),
+  **Open With ›** (every app that opens this type, the default first),
+  **Preview** (Folio's previewer), and **Pin**/**Unpin** for folders, which
+  adds them to Folio's sidebar
+- **Rename…** (edited in place: Enter keeps the new name, Escape cancels),
+  **Duplicate** (`name (copy).ext`), **Copy**, **Cut**, **Paste Into Folder**,
+  **Copy Path**
+- **Compress** (to a `.zip`, with bsdtar), **Make Executable**/**Make Not
+  Executable** for your own files, **Open Terminal Here** for folders
+- **Trash**, which becomes **Delete…** while Shift is held (or on a
+  Shift-click) and deletes for good on a second click
+
+Home, drives and network mounts get the folder entries that don't change the
+folder itself. The **Trash** icon keeps its own menu: **Open** and **Empty
+Trash…**, which asks for a second click. Nothing is ever overwritten: a name
+that's taken gets ` (2)`, ` (3)`… The file actions live in
+`bin/desktop-icons-files`.
+
+Copied and cut files go on the clipboard as file URIs, which Folio pastes.
+Folio has no way to know a file was cut elsewhere, so pasting a cut file in
+Folio copies it; pasting it on the desktop (or into a desktop folder) moves it.
+
+Left-click an item to open it, or double-click if you chose **Open Items With
+→ Double click** in the menu. Right-click the desktop or an item to open the
 settings menu. Every one of these actions also has a keyboard equivalent —
 nothing requires the mouse (see below).
 
@@ -60,7 +98,7 @@ Add a Hyprland binding (once — this is the same pattern all Omarchy
 keybindings use). In `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + D", "Desktop icons", "omarchy-shell io.github.linuts.desktop-icons toggle")
+o.bind("SUPER + D", "Desktop icons", "omarchy-shell thecalamityjoe87.desktop-icons toggle")
 ```
 
 Then reload Hyprland:
@@ -69,7 +107,9 @@ Then reload Hyprland:
 hyprctl reload
 ```
 
-You can also focus the desktop by clicking it. The binding shows up in the
+You can also focus the desktop by clicking it. A click hides no windows, and
+the desktop lets go of the keyboard as soon as you click a window or switch
+workspaces. The binding shows up in the
 Omarchy keybindings menu, so it is discoverable (`SUPER + D → Desktop icons`).
 
 ### Step 2 — navigate
@@ -117,19 +157,34 @@ change any setting, close it, keep going — happens without the mouse.
 | Desktop     | `Shift+Tab`             | Open the context menu             |
 | Desktop     | `← ↑ ↓ →`               | Move the selection in 2D          |
 | Desktop     | `Enter`                 | Open the item, leave the mode     |
+| Desktop     | `F2`                    | Rename the selected item          |
+| Desktop     | `Delete`                | Move the selected item to Trash   |
+| Desktop     | `Shift+Delete`          | Delete… (asks to confirm)         |
+| Desktop     | `Space`                 | Preview the selected item         |
+| Desktop     | `Ctrl+C` / `Ctrl+X`     | Copy / cut the selected item      |
+| Desktop     | `Ctrl+V`                | Paste onto the desktop            |
+| Desktop     | `Ctrl+Shift+C`          | Copy the selected item's path     |
+| Desktop     | `Ctrl+Shift+D`          | Duplicate the selected item       |
+| Desktop     | `Ctrl+P`                | Pin or unpin a folder in Folio    |
+| Desktop     | `Menu` / `Shift+F10`    | The selected item's menu          |
 | Desktop     | `Esc`                   | Leave the mode, restore windows   |
-| Desktop     | Left-click icon         | Open the item                     |
+| Desktop     | Left-click icon         | Open (or select, in double-click mode) |
+| Desktop     | Double-click icon       | Open the item, in double-click mode |
 | Desktop     | Left-click desktop      | Focus the desktop icons           |
-| Desktop     | Right-click any surface | Open the context menu             |
+| Desktop     | Right-click the desktop | Open the desktop menu             |
+| Desktop     | Right-click an icon     | Open the icon's menu              |
+| Desktop     | Drag an icon            | Move it, or drop it on Trash      |
 | Menu        | `Tab` / `↓`             | Next row                          |
 | Menu        | `Shift+Tab` / `↑`       | Previous row                      |
 | Menu        | `Enter`                 | Toggle / apply the highlighted row |
+| Menu        | `→` / `←`               | Open / close the Open With submenu |
+| Menu        | Hold `Shift`            | Trash becomes Delete…             |
 | Menu        | `Esc`                   | Close the menu, keep navigating   |
 
 To release the desktop without a keypress:
 
 ```sh
-omarchy-shell io.github.linuts.desktop-icons unfocus
+omarchy-shell thecalamityjoe87.desktop-icons unfocus
 ```
 
 ## Configure
@@ -151,17 +206,17 @@ Settings persist to `~/.local/state/omarchy/desktop-icons/config.json`.
 ### IPC
 
 ```sh
-omarchy-shell io.github.linuts.desktop-icons refresh          # rescan
-omarchy-shell io.github.linuts.desktop-icons focus            # enter keyboard nav
-omarchy-shell io.github.linuts.desktop-icons unfocus          # leave keyboard nav
-omarchy-shell io.github.linuts.desktop-icons toggle           # focus/unfocus toggle
-omarchy-shell io.github.linuts.desktop-icons listItems        # dump state as JSON
+omarchy-shell thecalamityjoe87.desktop-icons refresh          # rescan
+omarchy-shell thecalamityjoe87.desktop-icons focus            # enter keyboard nav
+omarchy-shell thecalamityjoe87.desktop-icons unfocus          # leave keyboard nav
+omarchy-shell thecalamityjoe87.desktop-icons toggle           # focus/unfocus toggle
+omarchy-shell thecalamityjoe87.desktop-icons listItems        # dump state as JSON
 ```
 
 ## Remove
 
 ```sh
-omarchy plugin remove io.github.linuts.desktop-icons
+omarchy plugin remove thecalamityjoe87.desktop-icons
 ```
 
 Remove the plugin's state if you want a clean sweep:
