@@ -2041,6 +2041,10 @@ Item {
 
           MenuActionRow { label: "New Folder"; onTrigger: ctxMenu.run(function() { root.newFolder() }) }
           MenuActionRow { label: "Clean Up"; onTrigger: ctxMenu.run(function() { root.cleanUp() }) }
+          MenuActionRow {
+            label: "Change Background…"
+            onTrigger: ctxMenu.run(function() { Util.execArgv(["omarchy", "menu", "summon", "background"]) })
+          }
 
           MenuSeparator {}
 
