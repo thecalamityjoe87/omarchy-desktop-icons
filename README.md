@@ -83,15 +83,15 @@ Copied and cut files go on the clipboard as file URIs, which Folio pastes.
 Folio has no way to know a file was cut elsewhere, so pasting a cut file in
 Folio copies it; pasting it on the desktop (or into a desktop folder) moves it.
 
-Left-click an item to open it, or double-click if you chose **Open Items With
-→ Double click** in the menu. Right-click the desktop or an item to open the
-settings menu. Every one of these actions also has a keyboard equivalent —
+Left-click an item to open it, or double-click if you chose **Open items with
+→ Two clicks** in Desktop Settings. Right-click the desktop or an item to open
+its menu. Every one of these actions also has a keyboard equivalent —
 nothing requires the mouse (see below).
 
 ## Keyboard navigation — 100% keyboard-usable
 
 The desktop is fully navigable and operable from the keyboard once focused,
-and the settings menu is keyboard-navigable exactly like Omarchy's own menus.
+and the desktop menu is keyboard-navigable exactly like Omarchy's own menus.
 
 ### Step 1 — focus the desktop
 
@@ -190,17 +190,26 @@ omarchy-shell thecalamityjoe87.desktop-icons unfocus
 
 ## Configure
 
-The settings menu (right-click, or `Shift+Tab` while keyboard navigation is
-active) offers:
+The desktop menu (right-click the desktop, or `Shift+Tab` while keyboard
+navigation is active) keeps to everyday actions:
 
-- **Sort By**: Name, Type, or Size, with optional reverse order
-- **Appearance**: Align left/center/right, icon size (small/medium/large), and
-  whether labels are shown
-- **Hide while windows open**: hide the icons when any window is on the
-  workspace
-- **Show On Desktop**: toggle Desktop files, Mounted drives, Network mounts,
-  Home folder, and Trash
-- **Refresh**: rescan the desktop and mounts
+- **New Folder** and **Clean Up**
+- **Sort By**: Name, Type, or Size
+- **Change Background…**
+- **Desktop Settings…**: opens the settings dialog
+
+The **Desktop Settings** dialog holds the choices you set once and leave:
+
+- **Arrange**: sort order (Name, Type, Size), reverse order, and alignment
+  (left, center, right)
+- **Icons**: size (small, medium, large) and whether labels are shown
+- **Behavior**: open items with one click or two, and hide the icons while
+  any window is on the workspace
+- **Show on Desktop**: files in `~/Desktop`, Home folder, Trash, mounted
+  drives, and network mounts
+- **Rescan Desktop**: re-read `~/Desktop` and the mounts
+
+Changes apply as you make them. `Esc`, **Done**, or a click outside closes it.
 
 Settings persist to `~/.local/state/omarchy/desktop-icons/config.json`.
 
@@ -211,6 +220,7 @@ omarchy-shell thecalamityjoe87.desktop-icons refresh          # rescan
 omarchy-shell thecalamityjoe87.desktop-icons focus            # enter keyboard nav
 omarchy-shell thecalamityjoe87.desktop-icons unfocus          # leave keyboard nav
 omarchy-shell thecalamityjoe87.desktop-icons toggle           # focus/unfocus toggle
+omarchy-shell thecalamityjoe87.desktop-icons openSettings     # open Desktop Settings
 omarchy-shell thecalamityjoe87.desktop-icons listItems        # dump state as JSON
 ```
 

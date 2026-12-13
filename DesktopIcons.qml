@@ -951,6 +951,10 @@ Item {
       root.refreshAll()
     }
 
+    function openSettings() {
+      settingsDialog.open()
+    }
+
     function toggleAutoHide() {
       root.setSetting("autoHide", !root.settings.autoHide)
     }
@@ -1738,6 +1742,11 @@ Item {
     })
   }
 
+  SettingsDialog {
+    id: settingsDialog
+    host: root
+  }
+
   PopupWindow {
     id: ctxMenu
     objectName: "desktop-icons-menu"
@@ -2137,49 +2146,26 @@ Item {
 
           MenuActionRow { label: "New Folder"; onTrigger: ctxMenu.run(function() { root.newFolder() }) }
           MenuActionRow { label: "Clean Up"; onTrigger: ctxMenu.run(function() { root.cleanUp() }) }
+
+          MenuSeparator {}
+
+          MenuSectionTitle { text: "Sort By" }
+          MenuRadioRow { label: "Name"; selected: root.settings.sortBy === "name"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "name") } }
+          MenuRadioRow { label: "Type"; selected: root.settings.sortBy === "type"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "type") } }
+          MenuRadioRow { label: "Size"; selected: root.settings.sortBy === "size"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "size") } }
+
+          MenuSeparator {}
+
           MenuActionRow {
             label: "Change Background…"
             onTrigger: ctxMenu.run(function() { Util.execArgv(["omarchy", "menu", "summon", "background"]) })
           }
-
-          MenuSeparator {}
-
-            MenuSectionTitle { text: "Sort By" }
-            MenuRadioRow { label: "Name"; selected: root.settings.sortBy === "name"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "name") } }
-            MenuRadioRow { label: "Type"; selected: root.settings.sortBy === "type"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "type") } }
-            MenuRadioRow { label: "Size"; selected: root.settings.sortBy === "size"; onChosen: { root.cleanUp(); root.setSetting("sortBy", "size") } }
-            MenuToggleRow { label: "Reverse order"; checked: root.settings.sortDesc; onToggled: { root.cleanUp(); root.setSetting("sortDesc", !root.settings.sortDesc) } }
-
-            MenuSeparator {}
-
-            MenuSectionTitle { text: "Appearance" }
-            MenuRadioRow { label: "Align left"; selected: root.settings.align === "left"; onChosen: root.setSetting("align", "left") }
-            MenuRadioRow { label: "Align center"; selected: root.settings.align === "center"; onChosen: root.setSetting("align", "center") }
-            MenuRadioRow { label: "Align right"; selected: root.settings.align === "right"; onChosen: root.setSetting("align", "right") }
-            MenuRadioRow { label: "Small icons"; selected: root.settings.iconSize === "small"; onChosen: root.setSetting("iconSize", "small") }
-            MenuRadioRow { label: "Medium icons"; selected: root.settings.iconSize === "medium"; onChosen: root.setSetting("iconSize", "medium") }
-            MenuRadioRow { label: "Large icons"; selected: root.settings.iconSize === "large"; onChosen: root.setSetting("iconSize", "large") }
-            MenuToggleRow { label: "Show labels"; checked: root.settings.showLabels; onToggled: root.setSetting("showLabels", !root.settings.showLabels) }
-            MenuToggleRow { label: "Hide while windows open"; checked: root.settings.autoHide; onToggled: root.setSetting("autoHide", !root.settings.autoHide) }
-
-            MenuSeparator {}
-
-            MenuSectionTitle { text: "Open Items With" }
-            MenuRadioRow { label: "Single click"; selected: root.settings.openOn !== "double"; onChosen: root.setSetting("openOn", "single") }
-            MenuRadioRow { label: "Double click"; selected: root.settings.openOn === "double"; onChosen: root.setSetting("openOn", "double") }
-
-            MenuSeparator {}
-
-            MenuSectionTitle { text: "Show On Desktop" }
-            MenuToggleRow { label: "Desktop files"; checked: root.settings.showDesktopFiles; onToggled: root.setSetting("showDesktopFiles", !root.settings.showDesktopFiles) }
-            MenuToggleRow { label: "Mounted drives"; checked: root.settings.showDrives; onToggled: root.setSetting("showDrives", !root.settings.showDrives) }
-            MenuToggleRow { label: "Network mounts"; checked: root.settings.showNetworkMounts; onToggled: root.setSetting("showNetworkMounts", !root.settings.showNetworkMounts) }
-            MenuToggleRow { label: "Home folder"; checked: root.settings.showHome; onToggled: root.setSetting("showHome", !root.settings.showHome) }
-            MenuToggleRow { label: "Trash"; checked: root.settings.showTrash; onToggled: root.setSetting("showTrash", !root.settings.showTrash) }
-
-            MenuSeparator {}
-
-            MenuActionRow { label: "Refresh"; onTrigger: root.refreshAll() }
+          // Everything set once and left (alignment, icon size, labels,
+          // click behaviour, auto-hide, what shows) lives in the dialog.
+          MenuActionRow {
+            label: "Desktop Settings…"
+            onTrigger: ctxMenu.run(function() { root.leaveKeys(); settingsDialog.open() })
+          }
         }
       }
     }
