@@ -1000,6 +1000,8 @@ Item {
   }
 
   Component.onCompleted: {
+    // Clears what a shell that stopped with the desktop focused left behind.
+    root.announceFocus()
     stateDirPrep.running = true
     desktopDirProc.running = true
     drivesProc.running = true
@@ -1060,11 +1062,72 @@ Item {
     function onRawEvent(event) {
       var name = event ? String(event.name) : ""
       var data = event ? String(event.data || "") : ""
-      var windowFocused = name === "activewindowv2" && data.length > 0 && data !== ","
-      if (!windowFocused && name !== "workspacev2") return
-      if (root.renamingKey !== "") root.finishRename(root.renameText(), true)
-      if (root.keysActive && root.keysFromMouse) root.leaveKeys()
+      if (name === "custom" && data === "desktop-icons,window-click") {
+        if (root.desktopFocused && !root.desktopHovered()) root.leaveKeys()
+      } else if (name === "workspacev2"
+          // A window dragged by its title bar, which swallows the click (from
+          // the BassSnap add-on, when it is there).
+          || (name === "custom" && data.indexOf("bassnap,drag-start") === 0)) {
+        root.yieldToWindow()
+      } else if (name === "windowtitlev2") {
+        if (data.split(",")[0] === root.activeAddress) sameWindowTimer.stop()
+      } else if (name === "activewindowv2" && data.length > 0 && data !== ",") {
+        // Hyprland repeats this for the window that is already active when
+        // its title changes, followed at once by windowtitlev2. That is not
+        // a window taking focus, so wait a moment to tell the two apart.
+        if (root.activeAddress === "") root.activeAddress = data
+        if (data === root.activeAddress) {
+          sameWindowTimer.restart()
+        } else {
+          root.activeAddress = data
+          root.yieldToWindow()
+        }
+      }
     }
+  }
+
+  property string activeAddress: ""
+  Timer {
+    id: sameWindowTimer
+    interval: 40
+    onTriggered: root.yieldToWindow()
+  }
+
+  function yieldToWindow() {
+    sameWindowTimer.stop()
+    if (root.renamingKey !== "") root.finishRename(root.renameText(), true)
+    if (root.keysActive && root.keysFromMouse) root.leaveKeys()
+  }
+
+  // Whether a click gave the desktop the focus. Hyprland has no notion of
+  // that: it goes on reporting the last window as the active one. So it is
+  // announced as a custom Hyprland event, for the Global Menu plugin.
+  // For the same reason Hyprland doesn't hand the keyboard back when that
+  // last window is clicked again, so such a click is watched for, only while
+  // the desktop has the focus. The box is generous, to take in a title bar;
+  // the handler above drops clicks that landed on the desktop.
+  readonly property bool desktopFocused: root.keysActive && root.keysFromMouse
+  onDesktopFocusedChanged: root.announceFocus()
+
+  function announceFocus() {
+    var lua = "if omarchyDesktopClick then pcall(function() omarchyDesktopClick:remove() end) omarchyDesktopClick = nil end "
+    if (root.desktopFocused) {
+      lua += "omarchyDesktopClick = hl.bind('mouse:272', function() "
+        + "local w, c = hl.get_active_window(), hl.get_cursor_pos() "
+        + "if not w or not c then return end "
+        + "local x, y = c.x - w.at.x, c.y - w.at.y "
+        + "if x >= -10 and y >= -60 and x <= w.size.x + 10 and y <= w.size.y + 10 then "
+        + "hl.dispatch(hl.dsp.event('desktop-icons,window-click')) end "
+        + "end, { non_consuming = true, description = 'Desktop Icons: leave the desktop' }) "
+    }
+    lua += "hl.dispatch(hl.dsp.event('desktop-icons,focus," + (root.desktopFocused ? "1" : "0") + "'))"
+    Util.execArgv(["hyprctl", "eval", lua])
+  }
+
+  function desktopHovered() {
+    for (var i = 0; i < panels.instances.length; i++)
+      if (panels.instances[i].hovered) return true
+    return false
   }
 
   // The text in the open rename box, for committing it from outside.
@@ -1239,6 +1302,8 @@ Item {
         return { col: col, row: row }
       }
 
+      readonly property bool hovered: desktopHover.hovered
+
       readonly property bool inKeysMode: root.keysActive && root.keysPanel === panel
 
       function parkKb() {
@@ -1256,6 +1321,9 @@ Item {
       Item {
         id: desktopSurface
         anchors.fill: parent
+
+        HoverHandler { id: desktopHover }
+
         opacity: showDesktopIcons ? 1 : 0
 
         Behavior on opacity {
@@ -1630,6 +1698,7 @@ Item {
                 if (dragged) return
                 if (mouse.button === Qt.LeftButton) {
                   if (root.settings.openOn !== "double") root.openItem(cell.row())
+                  else root.enterKeys(true)
                   root.selectedKey = cell.key
                   root.kbIndex = cell.index
                 } else if (mouse.button === Qt.RightButton) {
