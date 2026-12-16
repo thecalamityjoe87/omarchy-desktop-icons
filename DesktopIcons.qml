@@ -1064,6 +1064,8 @@ Item {
       var data = event ? String(event.data || "") : ""
       if (name === "custom" && data === "desktop-icons,window-click") {
         if (root.desktopFocused && !root.desktopHovered()) root.leaveKeys()
+      } else if (name === "custom" && data === "desktop-icons,desktop-click") {
+        root.desktopClickAt = Date.now()
       } else if (name === "workspacev2"
           // A window dragged by its title bar, which swallows the click (from
           // the BassSnap add-on, when it is there).
@@ -1090,8 +1092,14 @@ Item {
   Timer {
     id: sameWindowTimer
     interval: 40
-    onTriggered: root.yieldToWindow()
+    onTriggered: {
+      // A click on the desktop that closed an open menu: the menu takes the
+      // click, and Hyprland hands the keyboard to the window. Take it back.
+      if (root.desktopFocused && Date.now() - root.desktopClickAt < 250) root.keysPanel.takeKeyboard()
+      else root.yieldToWindow()
+    }
   }
+  property real desktopClickAt: 0
 
   function yieldToWindow() {
     sameWindowTimer.stop()
@@ -1105,7 +1113,9 @@ Item {
   // For the same reason Hyprland doesn't hand the keyboard back when that
   // last window is clicked again, so such a click is watched for, only while
   // the desktop has the focus. The box is generous, to take in a title bar;
-  // the handler above drops clicks that landed on the desktop.
+  // the handler above drops clicks that landed on the desktop. Clicks clear of
+  // windows and bars are reported too, as an open menu keeps them from the
+  // desktop; a layer as tall as the screen is a mostly empty overlay.
   readonly property bool desktopFocused: root.keysActive && root.keysFromMouse
   onDesktopFocusedChanged: root.announceFocus()
 
@@ -1113,11 +1123,17 @@ Item {
     var lua = "if omarchyDesktopClick then pcall(function() omarchyDesktopClick:remove() end) omarchyDesktopClick = nil end "
     if (root.desktopFocused) {
       lua += "omarchyDesktopClick = hl.bind('mouse:272', function() "
-        + "local w, c = hl.get_active_window(), hl.get_cursor_pos() "
-        + "if not w or not c then return end "
-        + "local x, y = c.x - w.at.x, c.y - w.at.y "
-        + "if x >= -10 and y >= -60 and x <= w.size.x + 10 and y <= w.size.y + 10 then "
-        + "hl.dispatch(hl.dsp.event('desktop-icons,window-click')) end "
+        + "local a, c = hl.get_active_window(), hl.get_cursor_pos() "
+        + "if not c then return end "
+        + "local function on(w, side, top) local x, y = c.x - w.at.x, c.y - w.at.y "
+        + "return x >= -side and y >= -top and x <= w.size.x + side and y <= w.size.y + side end "
+        + "if a and on(a, 10, 60) then hl.dispatch(hl.dsp.event('desktop-icons,window-click')) end "
+        + "for _, w in ipairs(hl.get_windows()) do "
+        + "if w.mapped and not w.hidden and w.workspace and w.workspace.visible and on(w, 2, 32) then return end end "
+        + "for _, l in ipairs(hl.get_layers()) do "
+        + "if l.mapped and l.layer >= 2 and l.monitor and l.h < l.monitor.height / l.monitor.scale - 1 "
+        + "and c.x >= l.x and c.y >= l.y and c.x < l.x + l.w and c.y < l.y + l.h then return end end "
+        + "hl.dispatch(hl.dsp.event('desktop-icons,desktop-click')) "
         + "end, { non_consuming = true, description = 'Desktop Icons: leave the desktop' }) "
     }
     lua += "hl.dispatch(hl.dsp.event('desktop-icons,focus," + (root.desktopFocused ? "1" : "0") + "'))"
@@ -1258,7 +1274,8 @@ Item {
       // same as Omarchy's own keyboard panels).
       readonly property bool wantsKeyboard: (panel.inKeysMode && !root.ctxOpen) || root.renamePanel === panel
       property bool focusPrimed: false
-      onWantsKeyboardChanged: {
+      onWantsKeyboardChanged: panel.takeKeyboard()
+      function takeKeyboard() {
         panel.focusPrimed = false
         if (panel.wantsKeyboard) focusPrimeTimer.restart()
       }
