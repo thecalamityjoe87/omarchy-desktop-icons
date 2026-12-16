@@ -1042,7 +1042,13 @@ Item {
     if (!target) return
     root.keysPanel = target
     root.keysActive = true
-    if (root.kbIndex < 0 && root.itemModel.count > 0) root.selectKb(0)
+    // A click selects only what it lands on; the arrow keys start at the first.
+    if (!root.keysFromMouse && root.kbIndex < 0 && root.itemModel.count > 0) root.selectKb(0)
+  }
+
+  function clearSelection() {
+    root.kbIndex = -1
+    root.selectedKey = ""
   }
 
   function leaveKeys() {
@@ -1095,8 +1101,12 @@ Item {
     onTriggered: {
       // A click on the desktop that closed an open menu: the menu takes the
       // click, and Hyprland hands the keyboard to the window. Take it back.
-      if (root.desktopFocused && Date.now() - root.desktopClickAt < 250) root.keysPanel.takeKeyboard()
-      else root.yieldToWindow()
+      if (root.desktopFocused && Date.now() - root.desktopClickAt < 250) {
+        root.clearSelection()
+        root.keysPanel.takeKeyboard()
+      } else {
+        root.yieldToWindow()
+      }
     }
   }
   property real desktopClickAt: 0
@@ -1358,6 +1368,7 @@ Item {
               mouse.accepted = true
             } else if (mouse.button === Qt.LeftButton) {
               if (root.renamingKey !== "") root.finishRename(root.renameText(), true)
+              root.clearSelection()
               root.enterKeys(true)
             }
           }
@@ -1685,7 +1696,6 @@ Item {
                 return body.mapToItem(desktopSurface, body.width / 2, body.height / 2)
               }
 
-              onEntered: root.selectedKey = cell.key
               onPressed: function(mouse) {
                 dragged = false
                 // Right-drags don't move icons.
